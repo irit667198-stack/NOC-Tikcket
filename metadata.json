@@ -1,0 +1,6 @@
+{
+  "name": "خدمات پشتیبانی دهکده مجازی وب",
+  "description": "سامانه مستقل و تمام‌فارسی مدیریت تیکت، پشتیبانی شبکه (NOC)، چت آنلاین، پایگاه دانش فنی، گزارش SLA و استقرار داکر اوبونتو.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

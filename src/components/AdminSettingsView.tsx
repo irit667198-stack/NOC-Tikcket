@@ -1,0 +1,805 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Archive,
+  Bell,
+  Building2,
+  DatabaseBackup,
+  Download,
+  Palette,
+  Play,
+  Plus,
+  RefreshCw,
+  Send,
+  Trash2,
+  Upload,
+  Users,
+} from 'lucide-react';
+import { apiRequest, downloadAuthenticatedFile } from '../lib/api';
+import type {
+  BrandingSettings,
+  MigrationPreview,
+  MigrationResult,
+  NotificationLog,
+  NotificationSettings,
+  Organization,
+  ShiftStatus,
+  SlaTier,
+  User,
+  UserRole,
+} from '../shared/types';
+import {
+  formatPersianDate,
+  getSlaLabel,
+  ROLE_LABELS,
+  SHIFT_STATUS_LABELS,
+  SLA_TIERS,
+} from '../shared/utils';
+
+type AdminTab = 'orgs' | 'users' | 'branding' | 'notifications' | 'deploy' | 'migration';
+
+interface Props {
+  organizations: Organization[];
+  users: User[];
+  branding: BrandingSettings;
+  onRefreshOrgs: () => void;
+  onRefreshUsers: () => void;
+  onBrandingUpdated: (b: BrandingSettings) => void;
+  onDataImported: () => void;
+}
+
+export const AdminSettingsView: React.FC<Props> = ({
+  organizations,
+  users,
+  branding,
+  onRefreshOrgs,
+  onRefreshUsers,
+  onBrandingUpdated,
+  onDataImported,
+}) => {
+  const [tab, setTab] = useState<AdminTab>('orgs');
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+
+  // Organizations form
+  const [orgEditingId, setOrgEditingId] = useState<string | null>(null);
+  const [orgName, setOrgName] = useState('');
+  const [orgCode, setOrgCode] = useState('');
+  const [orgSlaTier, setOrgSlaTier] = useState<SlaTier>('silver');
+  const [orgRespMin, setOrgRespMin] = useState(60);
+  const [orgResHrs, setOrgResHrs] = useState(12);
+  const [orgPhone, setOrgPhone] = useState('');
+  const [orgContact, setOrgContact] = useState('');
+
+  // Users form
+  const [userName, setUserName] = useState('');
+  const [userEmail, setUserEmail] = useState('');
+  const [userMobile, setUserMobile] = useState('');
+  const [userPassword, setUserPassword] = useState('');
+  const [userRole, setUserRole] = useState<UserRole>('technician');
+  const [userOrgId, setUserOrgId] = useState('');
+  const [userSpecialty, setUserSpecialty] = useState('');
+  const [userShift, setUserShift] = useState<ShiftStatus>('on_duty');
+  const [userBale, setUserBale] = useState('');
+  const [userTelegram, setUserTelegram] = useState('');
+
+  // Branding state
+  const [brandDraft, setBrandDraft] = useState<BrandingSettings>(branding);
+
+  // Notifications state
+  const [notif, setNotif] = useState<NotificationSettings | null>(null);
+  const [notifLogs, setNotifLogs] = useState<NotificationLog[]>([]);
+  const [secretInputs, setSecretInputs] = useState({
+    melipayamakPassword: '',
+    baleBotToken: '',
+    telegramBotToken: '',
+    smtpPass: '',
+  });
+  const [detectedChats, setDetectedChats] = useState<Array<{ id: string; title: string; type: string }>>([]);
+  const [testChannel, setTestChannel] = useState<'sms' | 'bale' | 'telegram' | 'email'>('sms');
+  const [testRecipient, setTestRecipient] = useState('');
+
+  // Migration state
+  const [migPayload, setMigPayload] = useState<Record<string, unknown> | null>(null);
+  const [migPreview, setMigPreview] = useState<MigrationPreview | null>(null);
+  const [migResult, setMigResult] = useState<MigrationResult | null>(null);
+
+  useEffect(() => {
+    setBrandDraft(branding);
+  }, [branding]);
+
+  useEffect(() => {
+    if (tab === 'notifications') {
+      void loadNotifData();
+    }
+  }, [tab]);
+
+  const loadNotifData = async () => {
+    try {
+      const [s, l] = await Promise.all([
+        apiRequest<{ settings: NotificationSettings }>('/api/settings/notifications'),
+        apiRequest<{ logs: NotificationLog[] }>('/api/notifications/logs'),
+      ]);
+      setNotif(s.settings);
+      setNotifLogs(l.logs);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در دریافت تنظیمات اعلان');
+    }
+  };
+
+  const resetMessages = () => {
+    setNotice('');
+    setError('');
+  };
+
+  const handleSaveOrg = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    try {
+      const body = {
+        name: orgName,
+        code: orgCode,
+        slaTier: orgSlaTier,
+        slaResponseMinutes: orgRespMin,
+        slaResolveHours: orgResHrs,
+        phone: orgPhone,
+        contactPerson: orgContact,
+      };
+      if (orgEditingId) {
+        await apiRequest(`/api/organizations/${orgEditingId}`, { method: 'PUT', body: JSON.stringify(body) });
+        setNotice('سازمان با موفقیت ویرایش و نام آن در تمام تیکت‌ها همگام‌سازی شد.');
+      } else {
+        await apiRequest('/api/organizations', { method: 'POST', body: JSON.stringify(body) });
+        setNotice('سازمان جدید ثبت شد.');
+      }
+      setOrgEditingId(null);
+      setOrgName(''); setOrgCode(''); setOrgPhone(''); setOrgContact('');
+      onRefreshOrgs();
+      onDataImported();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در ذخیره سازمان');
+    }
+  };
+
+  const handleEditOrg = (o: Organization) => {
+    setOrgEditingId(o.id);
+    setOrgName(o.name);
+    setOrgCode(o.code);
+    setOrgSlaTier(o.slaTier);
+    setOrgRespMin(o.slaResponseMinutes);
+    setOrgResHrs(o.slaResolveHours);
+    setOrgPhone(o.phone);
+    setOrgContact(o.contactPerson);
+  };
+
+  const handleSaveUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    try {
+      await apiRequest('/api/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: userName,
+          email: userEmail,
+          mobile: userMobile,
+          password: userPassword,
+          role: userRole,
+          organizationId: userOrgId || null,
+          specialty: userSpecialty,
+          shiftStatus: userShift,
+          baleChatId: userBale,
+          telegramChatId: userTelegram,
+          smsAlertsEnabled: true,
+        }),
+      });
+      setNotice('کاربر جدید با موفقیت ثبت شد.');
+      setUserName(''); setUserEmail(''); setUserMobile(''); setUserPassword(''); setUserSpecialty(''); setUserBale(''); setUserTelegram('');
+      onRefreshUsers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در ثبت کاربر');
+    }
+  };
+
+  const handleSaveBranding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    try {
+      const res = await apiRequest<{ branding: BrandingSettings }>('/api/settings/branding', {
+        method: 'PUT',
+        body: JSON.stringify(brandDraft),
+      });
+      onBrandingUpdated(res.branding);
+      setNotice('تنظیمات ظاهر و برندینگ سامانه ذخیره شد.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در ذخیره تنظیمات ظاهر');
+    }
+  };
+
+  const handleSaveNotif = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!notif) return;
+    resetMessages();
+    try {
+      const res = await apiRequest<{ settings: NotificationSettings }>('/api/settings/notifications', {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...notif,
+          ...(secretInputs.melipayamakPassword ? { melipayamakPassword: secretInputs.melipayamakPassword } : {}),
+          ...(secretInputs.baleBotToken ? { baleBotToken: secretInputs.baleBotToken } : {}),
+          ...(secretInputs.telegramBotToken ? { telegramBotToken: secretInputs.telegramBotToken } : {}),
+          ...(secretInputs.smtpPass ? { smtpPass: secretInputs.smtpPass } : {}),
+        }),
+      });
+      setNotif(res.settings);
+      setSecretInputs({ melipayamakPassword: '', baleBotToken: '', telegramBotToken: '', smtpPass: '' });
+      setNotice('تنظیمات درگاه‌های اعلان، چت آنلاین و زمان‌بند SLA ذخیره شد.');
+      void loadNotifData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در ذخیره تنظیمات اعلان');
+    }
+  };
+
+  const handleDetectChatId = async (platform: 'bale' | 'telegram') => {
+    resetMessages();
+    const res = await apiRequest<{ ok: boolean; chats: Array<{ id: string; title: string; type: string }>; error?: string }>(
+      '/api/notifications/detect-chat-id',
+      { method: 'POST', body: JSON.stringify({ platform }) }
+    );
+    if (res.ok) {
+      setDetectedChats(res.chats);
+      setNotice(`${res.chats.length} شناسه چت از ${platform === 'bale' ? 'بله' : 'تلگرام'} شناسایی شد.`);
+    } else {
+      setError(res.error || 'خطا در دریافت getUpdates');
+    }
+  };
+
+  const handleTestSend = async () => {
+    resetMessages();
+    const res = await apiRequest<{ ok: boolean; detail: string }>('/api/notifications/test', {
+      method: 'POST',
+      body: JSON.stringify({ channel: testChannel, recipient: testRecipient }),
+    });
+    if (res.ok) setNotice(`نتیجه ارسال تست (${testChannel}): ${res.detail}`);
+    else setError(`خطای ارسال تست: ${res.detail}`);
+    void loadNotifData();
+  };
+
+  const handleRunScheduler = async () => {
+    resetMessages();
+    const res = await apiRequest<{ ok: boolean; stats: { overdueAlertsSent: number; autoClosedCount: number; taskRemindersSent: number } }>(
+      '/api/notifications/run-scheduler',
+      { method: 'POST' }
+    );
+    setNotice(
+      `بررسی زمان‌بند اجرا شد — هشدار تاخیر: ${res.stats.overdueAlertsSent} · بسته‌شدن خودکار ۷۲ ساعته: ${res.stats.autoClosedCount} · یادآور وظایف: ${res.stats.taskRemindersSent}`
+    );
+    void loadNotifData();
+    onDataImported();
+  };
+
+  const handleMigrationFile = async (file: File | undefined) => {
+    if (!file) return;
+    resetMessages();
+    setMigResult(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      setMigPayload(parsed);
+      const res = await apiRequest<{ preview: MigrationPreview }>('/api/admin/migration/preview', {
+        method: 'POST',
+        body: JSON.stringify({ payload: parsed }),
+      });
+      setMigPreview(res.preview);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'فایل JSON معتبر نیست.');
+    }
+  };
+
+  const handleRunMigrationImport = async () => {
+    if (!migPayload) return;
+    resetMessages();
+    try {
+      const res = await apiRequest<{ result: MigrationResult }>('/api/admin/migration/import', {
+        method: 'POST',
+        body: JSON.stringify({ payload: migPayload }),
+      });
+      setMigResult(res.result);
+      setNotice('فرآیند انتقال تراکنشی و بدون تکرار با موفقیت انجام شد.');
+      onDataImported();
+      onRefreshOrgs();
+      onRefreshUsers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در ایمپورت داده‌ها');
+    }
+  };
+
+  const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
+    { id: 'orgs', label: 'سازمان‌ها و SLA', icon: <Building2 className="h-4 w-4" /> },
+    { id: 'users', label: 'مشتریان و کارشناسان', icon: <Users className="h-4 w-4" /> },
+    { id: 'branding', label: 'ظاهر و برندینگ', icon: <Palette className="h-4 w-4" /> },
+    { id: 'notifications', label: 'اعلان‌ها و چت آنلاین', icon: <Bell className="h-4 w-4" /> },
+    { id: 'deploy', label: 'استقرار اوبونتو و بکاپ', icon: <DatabaseBackup className="h-4 w-4" /> },
+    { id: 'migration', label: 'مهاجرت از وردپرس', icon: <Archive className="h-4 w-4" /> },
+  ];
+
+  return (
+    <div className="space-y-5">
+      {/* Admin Console Sub-Nav */}
+      <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200/80 glass-surface p-1.5">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => { setTab(t.id); resetMessages(); }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition whitespace-nowrap ${
+              tab === t.id ? 'bg-[#0F4C81] text-white' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            {t.icon}
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {notice && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
+          {notice}
+        </div>
+      )}
+      {error && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800">
+          {error}
+        </div>
+      )}
+
+      {/* TAB: ORGANIZATIONS */}
+      {tab === 'orgs' && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <form onSubmit={(e) => void handleSaveOrg(e)} className="rounded-xl border border-slate-200/80 glass-surface p-5 space-y-3 lg:col-span-4">
+            <h3 className="text-sm font-bold text-slate-900">{orgEditingId ? 'ویرایش سازمان' : 'افزودن سازمان طرف قرارداد'}</h3>
+            <input required value={orgName} onChange={(e) => setOrgName(e.target.value)} placeholder="نام سازمان یا شرکت" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+            <div className="grid grid-cols-2 gap-2">
+              <input value={orgCode} onChange={(e) => setOrgCode(e.target.value)} placeholder="کد اختصاری (ARIA)" className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs ltr-inline" />
+              <select
+                value={orgSlaTier}
+                onChange={(e) => {
+                  const tier = e.target.value as SlaTier;
+                  setOrgSlaTier(tier);
+                  const meta = SLA_TIERS.find((s) => s.value === tier);
+                  if (meta) { setOrgRespMin(meta.defaultResponseMinutes); setOrgResHrs(meta.defaultResolveHours); }
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              >
+                {SLA_TIERS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-500">مهلت پاسخ (دقیقه)</label>
+                <input type="number" min={5} value={orgRespMin} onChange={(e) => setOrgRespMin(Number(e.target.value) || 60)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs" />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-500">مهلت حل (ساعت)</label>
+                <input type="number" min={1} value={orgResHrs} onChange={(e) => setOrgResHrs(Number(e.target.value) || 12)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs" />
+              </div>
+            </div>
+            <input value={orgPhone} onChange={(e) => setOrgPhone(e.target.value)} placeholder="شماره تماس" dir="ltr" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+            <input value={orgContact} onChange={(e) => setOrgContact(e.target.value)} placeholder="نام رابط فنی" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+            <div className="flex gap-2">
+              <button type="submit" className="flex-1 rounded-lg bg-[#0F4C81] py-2 text-xs font-semibold text-white">{orgEditingId ? 'ذخیره تغییرات' : 'افزودن سازمان'}</button>
+              {orgEditingId && (
+                <button type="button" onClick={() => { setOrgEditingId(null); setOrgName(''); }} className="rounded-lg border border-slate-200 px-3 py-2 text-xs">لغو</button>
+              )}
+            </div>
+          </form>
+
+          <div className="overflow-hidden rounded-xl border border-slate-200/80 glass-surface lg:col-span-8">
+            <div className="divide-y divide-slate-200/70">
+              {organizations.map((o) => (
+                <div key={o.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">
+                      {o.name} {o.code && <span className="font-mono text-xs font-normal text-slate-400 ltr-inline">({o.code})</span>}
+                    </div>
+                    <div className="mt-1 text-xs text-slate-500">
+                      SLA: {getSlaLabel(o.slaTier)} · پاسخ: <span className="font-mono">{o.slaResponseMinutes}</span> دقیقه · تیکت‌ها: <span className="font-mono">{o.ticketCount || 0}</span> · تماس: <span className="font-mono ltr-inline">{o.phone || '—'}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button type="button" onClick={() => handleEditOrg(o)} className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">ویرایش</button>
+                    <button
+                      type="button"
+                      onClick={() => void apiRequest(`/api/organizations/${o.id}`, { method: 'DELETE' }).then(() => onRefreshOrgs())}
+                      className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-400 hover:text-rose-700"
+                      aria-label={`حذف ${o.name}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: USERS & SHIFT TECHNICIANS */}
+      {tab === 'users' && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <form onSubmit={(e) => void handleSaveUser(e)} className="rounded-xl border border-slate-200/80 glass-surface p-5 space-y-3 lg:col-span-4">
+            <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+              <Plus className="h-4 w-4 text-[#0F4C81]" />
+              افزودن کاربر یا کارشناس شیفت
+            </h3>
+            <input required value={userName} onChange={(e) => setUserName(e.target.value)} placeholder="نام و نام خانوادگی" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+            <div className="grid grid-cols-2 gap-2">
+              <select value={userRole} onChange={(e) => setUserRole(e.target.value as UserRole)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                <option value="technician">کارشناس فنی</option>
+                <option value="customer">مشتری</option>
+                <option value="admin">مدیر شبکه</option>
+              </select>
+              <select value={userShift} onChange={(e) => setUserShift(e.target.value as ShiftStatus)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                <option value="on_duty">در شیفت فعال</option>
+                <option value="standby">آماده‌باش</option>
+                <option value="off_duty">خارج از شیفت</option>
+              </select>
+            </div>
+            <input dir="ltr" value={userMobile} onChange={(e) => setUserMobile(e.target.value)} placeholder="09123456789" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+            <input dir="ltr" type="email" value={userEmail} onChange={(e) => setUserEmail(e.target.value)} placeholder="email@domain.ir" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+            <input type="password" value={userPassword} onChange={(e) => setUserPassword(e.target.value)} placeholder="رمز عبور ورود (حداقل ۶ کاراکتر)" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+            {userRole === 'customer' ? (
+              <select value={userOrgId} onChange={(e) => setUserOrgId(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">
+                <option value="">سازمان...</option>
+                {organizations.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+              </select>
+            ) : (
+              <input value={userSpecialty} onChange={(e) => setUserSpecialty(e.target.value)} placeholder="تخصص (سیسکو، میکروتیک، فایروال...)" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <input dir="ltr" value={userBale} onChange={(e) => setUserBale(e.target.value)} placeholder="Bale Chat ID" className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+              <input dir="ltr" value={userTelegram} onChange={(e) => setUserTelegram(e.target.value)} placeholder="Telegram ID" className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+            </div>
+            <button type="submit" className="w-full rounded-lg bg-[#0F4C81] py-2 text-xs font-semibold text-white">ثبت کاربر</button>
+          </form>
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200/80 glass-surface lg:col-span-8">
+            <table className="w-full min-w-[600px] text-right text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="px-4 py-3">نام</th>
+                  <th className="px-4 py-3">نقش</th>
+                  <th className="px-4 py-3">موبایل</th>
+                  <th className="px-4 py-3">سازمان / تخصص</th>
+                  <th className="px-4 py-3">شیفت</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {users.map((u) => (
+                  <tr key={u.id} className="hover:bg-sky-50/30">
+                    <td className="px-4 py-2.5 font-semibold text-slate-900">{u.fullName}</td>
+                    <td className="px-4 py-2.5 text-slate-600">{ROLE_LABELS[u.role]}</td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums ltr-inline text-slate-700">{u.mobile || '—'}</td>
+                    <td className="px-4 py-2.5 text-slate-600">{u.organizationName || u.specialty || '—'}</td>
+                    <td className="px-4 py-2.5 text-slate-600">{u.role === 'customer' ? '—' : SHIFT_STATUS_LABELS[u.shiftStatus]}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: BRANDING */}
+      {tab === 'branding' && (
+        <form onSubmit={(e) => void handleSaveBranding(e)} className="max-w-2xl rounded-xl border border-slate-200/80 glass-surface p-6 space-y-4">
+          <h3 className="text-base font-bold text-slate-900">تنظیمات ظاهر، برندینگ و فوتر</h3>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">نام سامانه</label>
+            <input required value={brandDraft.siteName} onChange={(e) => setBrandDraft({ ...brandDraft, siteName: e.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">زیرعنوان تخصصی</label>
+            <input value={brandDraft.subtitle} onChange={(e) => setBrandDraft({ ...brandDraft, subtitle: e.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">آدرس لوگو</label>
+            <input dir="ltr" value={brandDraft.logoUrl} onChange={(e) => setBrandDraft({ ...brandDraft, logoUrl: e.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono text-xs" />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">شماره تماس اضطراری ۲۴/۷</label>
+              <input dir="ltr" value={brandDraft.emergencyPhone} onChange={(e) => setBrandDraft({ ...brandDraft, emergencyPhone: e.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">ساعات پاسخگویی</label>
+              <input value={brandDraft.supportHours} onChange={(e) => setBrandDraft({ ...brandDraft, supportHours: e.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm" />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">متن فوتر</label>
+            <input value={brandDraft.footerNote} onChange={(e) => setBrandDraft({ ...brandDraft, footerNote: e.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm" />
+          </div>
+          <button type="submit" className="rounded-lg bg-[#0F4C81] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0c3d68]">ذخیره تنظیمات ظاهر</button>
+        </form>
+      )}
+
+      {/* TAB: NOTIFICATIONS & LIVE CHAT */}
+      {tab === 'notifications' && notif && (
+        <div className="space-y-6">
+          <form onSubmit={(e) => void handleSaveNotif(e)} className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            {/* Melipayamak */}
+            <section className="rounded-xl border border-slate-200/80 glass-surface p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900">درگاه پیامک ملی‌پیامک (پترن و متنی)</h3>
+                <label className="inline-flex items-center gap-1.5 text-xs">
+                  <input type="checkbox" checked={notif.melipayamakEnabled} onChange={(e) => setNotif({ ...notif, melipayamakEnabled: e.target.checked })} />
+                  فعال
+                </label>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input dir="ltr" value={notif.melipayamakUsername} onChange={(e) => setNotif({ ...notif, melipayamakUsername: e.target.value })} placeholder="Username" className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+                <input dir="ltr" type="password" value={secretInputs.melipayamakPassword} onChange={(e) => setSecretInputs({ ...secretInputs, melipayamakPassword: e.target.value })} placeholder={notif.melipayamakPasswordSet ? 'رمز ذخیره شده است' : 'Password'} className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+              </div>
+              <input dir="ltr" value={notif.melipayamakFrom} onChange={(e) => setNotif({ ...notif, melipayamakFrom: e.target.value })} placeholder="شماره خط ارسال‌کننده (مثال: 5000...)" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700">
+                <input type="checkbox" checked={notif.melipayamakUsePattern} onChange={(e) => setNotif({ ...notif, melipayamakUsePattern: e.target.checked })} />
+                استفاده از پترن خدماتی BaseServiceNumber (عبور از بلک‌لیست)
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                <input dir="ltr" value={notif.melipayamakBodyIdTicket} onChange={(e) => setNotif({ ...notif, melipayamakBodyIdTicket: e.target.value })} placeholder="BodyId ثبت" className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
+                <input dir="ltr" value={notif.melipayamakBodyIdReply} onChange={(e) => setNotif({ ...notif, melipayamakBodyIdReply: e.target.value })} placeholder="BodyId پاسخ" className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
+                <input dir="ltr" value={notif.melipayamakBodyIdAlert} onChange={(e) => setNotif({ ...notif, melipayamakBodyIdAlert: e.target.value })} placeholder="BodyId هشدار" className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
+              </div>
+              <textarea rows={2} value={notif.melipayamakSmsTemplateBehalf} onChange={(e) => setNotif({ ...notif, melipayamakSmsTemplateBehalf: e.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+            </section>
+
+            {/* Bale & Telegram */}
+            <section className="rounded-xl border border-slate-200/80 glass-surface p-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900">ربات بله و تلگرام (تشخیص خودکار Chat ID)</h3>
+              <div className="space-y-2 border-b border-slate-100 pb-3">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold">
+                  <input type="checkbox" checked={notif.baleEnabled} onChange={(e) => setNotif({ ...notif, baleEnabled: e.target.checked })} />
+                  فعال‌سازی ربات بله
+                </label>
+                <input dir="ltr" type="password" value={secretInputs.baleBotToken} onChange={(e) => setSecretInputs({ ...secretInputs, baleBotToken: e.target.value })} placeholder={notif.baleBotTokenSet ? 'توکن بله ذخیره شده' : 'Bale Bot Token'} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+                <div className="flex gap-2">
+                  <input dir="ltr" value={notif.baleAdminChatId} onChange={(e) => setNotif({ ...notif, baleAdminChatId: e.target.value })} placeholder="Bale Admin Chat ID" className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs" />
+                  <button type="button" onClick={() => void handleDetectChatId('bale')} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-[#0F4C81] hover:bg-sky-50">تشخیص خودکار</button>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold">
+                  <input type="checkbox" checked={notif.telegramEnabled} onChange={(e) => setNotif({ ...notif, telegramEnabled: e.target.checked })} />
+                  فعال‌سازی ربات تلگرام
+                </label>
+                <input dir="ltr" type="password" value={secretInputs.telegramBotToken} onChange={(e) => setSecretInputs({ ...secretInputs, telegramBotToken: e.target.value })} placeholder={notif.telegramBotTokenSet ? 'توکن تلگرام ذخیره شده' : 'Telegram Bot Token'} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+                <div className="flex gap-2">
+                  <input dir="ltr" value={notif.telegramAdminChatId} onChange={(e) => setNotif({ ...notif, telegramAdminChatId: e.target.value })} placeholder="Telegram Admin Chat ID" className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs" />
+                  <button type="button" onClick={() => void handleDetectChatId('telegram')} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-[#0F4C81] hover:bg-sky-50">تشخیص خودکار</button>
+                </div>
+              </div>
+              {detectedChats.length > 0 && (
+                <div className="rounded-lg bg-slate-50 p-2 text-[11px] font-mono ltr-inline">
+                  {detectedChats.map((c) => <div key={c.id}>{c.id} — {c.title} ({c.type})</div>)}
+                </div>
+              )}
+            </section>
+
+            {/* SMTP + Scheduler + Live Chat Config */}
+            <section className="rounded-xl border border-slate-200/80 glass-surface p-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900">ایمیل SMTP و زمان‌بند هوشمند SLA</h3>
+              <label className="inline-flex items-center gap-2 text-xs">
+                <input type="checkbox" checked={notif.emailEnabled} onChange={(e) => setNotif({ ...notif, emailEnabled: e.target.checked })} />
+                ارسال ایمیل SMTP فعال
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <input dir="ltr" value={notif.smtpHost} onChange={(e) => setNotif({ ...notif, smtpHost: e.target.value })} placeholder="smtp.domain.ir" className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs" />
+                <input dir="ltr" type="number" value={notif.smtpPort} onChange={(e) => setNotif({ ...notif, smtpPort: Number(e.target.value) || 587 })} placeholder="587" className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs" />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input dir="ltr" value={notif.smtpUser} onChange={(e) => setNotif({ ...notif, smtpUser: e.target.value })} placeholder="SMTP User" className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs" />
+                <input dir="ltr" type="password" value={secretInputs.smtpPass} onChange={(e) => setSecretInputs({ ...secretInputs, smtpPass: e.target.value })} placeholder={notif.smtpPassSet ? 'ذخیره شده' : 'SMTP Pass'} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs" />
+              </div>
+              <input dir="ltr" value={notif.smtpFrom} onChange={(e) => setNotif({ ...notif, smtpFrom: e.target.value })} placeholder="noc@domain.ir" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs" />
+
+              <div className="grid grid-cols-3 gap-2 border-t border-slate-100 pt-3">
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-600">هشدار اول (دقیقه)</label>
+                  <input type="number" value={notif.overdueFirstAlertMinutes} onChange={(e) => setNotif({ ...notif, overdueFirstAlertMinutes: Number(e.target.value) || 60 })} className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-600">تکرار هشدار (ساعت)</label>
+                  <input type="number" value={notif.overdueRepeatHours} onChange={(e) => setNotif({ ...notif, overdueRepeatHours: Number(e.target.value) || 12 })} className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-600">بستن خودکار (ساعت)</label>
+                  <input type="number" value={notif.autoCloseAnsweredHours} onChange={(e) => setNotif({ ...notif, autoCloseAnsweredHours: Number(e.target.value) || 72 })} className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
+                </div>
+              </div>
+            </section>
+
+            <section className="rounded-xl border border-slate-200/80 glass-surface p-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900">تنظیمات ویجت چت آنلاین زنده</h3>
+              <input value={notif.liveChatTitle} onChange={(e) => setNotif({ ...notif, liveChatTitle: e.target.value })} placeholder="عنوان چت" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+              <textarea rows={2} value={notif.liveChatWelcome} onChange={(e) => setNotif({ ...notif, liveChatWelcome: e.target.value })} placeholder="پیام خوش‌آمدگویی" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+              <textarea rows={2} value={notif.liveChatAutoReply} onChange={(e) => setNotif({ ...notif, liveChatAutoReply: e.target.value })} placeholder="پاسخ خودکار اولیه" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-amber-800">
+                <input type="checkbox" checked={notif.liveChatOfflineMode} onChange={(e) => setNotif({ ...notif, liveChatOfflineMode: e.target.checked })} />
+                فعال‌سازی حالت آفلاین چت آنلاین
+              </label>
+              <textarea rows={2} value={notif.liveChatOfflineMessage} onChange={(e) => setNotif({ ...notif, liveChatOfflineMessage: e.target.value })} placeholder="پیام حالت آفلاین" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+            </section>
+
+            <div className="flex flex-wrap items-center gap-3 lg:col-span-2">
+              <button type="submit" className="rounded-lg bg-[#0F4C81] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#0c3d68]">ذخیره تمام تنظیمات اعلان</button>
+              <button type="button" onClick={() => void handleRunScheduler()} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50">
+                <Play className="h-3.5 w-3.5 text-[#0F4C81]" />
+                اجرای دستی بررسی تاخیر ۱ ساعته / بستن خودکار ۷۲ ساعته
+              </button>
+            </div>
+          </form>
+
+          {/* Test send */}
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200/80 glass-surface p-4">
+            <span className="text-xs font-bold text-slate-800">ارسال تست سریع:</span>
+            <select value={testChannel} onChange={(e) => setTestChannel(e.target.value as typeof testChannel)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs">
+              <option value="sms">پیامک ملی‌پیامک</option>
+              <option value="bale">ربات بله</option>
+              <option value="telegram">ربات تلگرام</option>
+              <option value="email">ایمیل SMTP</option>
+            </select>
+            <input dir="ltr" value={testRecipient} onChange={(e) => setTestRecipient(e.target.value)} placeholder="موبایل / Chat ID / ایمیل" className="flex-1 min-w-48 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs" />
+            <button type="button" onClick={() => void handleTestSend()} className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-1.5 text-xs font-semibold text-white">
+              <Send className="h-3.5 w-3.5" />
+              ارسال تست
+            </button>
+          </div>
+
+          {/* Logs */}
+          <div className="overflow-x-auto rounded-xl border border-slate-200/80 glass-surface">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <h4 className="text-xs font-bold text-slate-900">تاریخچه لاگ اعلان‌ها</h4>
+              <button type="button" onClick={() => void loadNotifData()} className="inline-flex items-center gap-1 text-xs text-[#0F4C81]"><RefreshCw className="h-3.5 w-3.5" />بروزرسانی</button>
+            </div>
+            <table className="w-full min-w-[680px] text-right text-xs">
+              <thead className="bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="px-4 py-2">کانال</th>
+                  <th className="px-4 py-2">رویداد</th>
+                  <th className="px-4 py-2">گیرنده</th>
+                  <th className="px-4 py-2">خلاصه پیام</th>
+                  <th className="px-4 py-2">وضعیت</th>
+                  <th className="px-4 py-2">زمان</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {notifLogs.map((l) => (
+                  <tr key={l.id}>
+                    <td className="px-4 py-2 font-mono">{l.channel}</td>
+                    <td className="px-4 py-2">{l.eventType}</td>
+                    <td className="px-4 py-2 font-mono ltr-inline">{l.recipient}</td>
+                    <td className="px-4 py-2 max-w-xs truncate">{l.payloadSummary}</td>
+                    <td className={`px-4 py-2 font-semibold ${l.status === 'failed' ? 'text-rose-700' : l.status === 'sent' ? 'text-emerald-700' : 'text-amber-700'}`}>{l.status}</td>
+                    <td className="px-4 py-2 font-mono tabular-nums text-slate-500">{formatPersianDate(l.createdAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: UBUNTU DEPLOY & BACKUP */}
+      {tab === 'deploy' && (
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+          <div className="rounded-xl border border-slate-200/80 glass-surface p-6 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">بسته آماده استقرار روی سرور اوبونتو (ZIP)</h3>
+            <p className="text-xs leading-6 text-slate-600">
+              شامل Dockerfile چندمرحله‌ای، docker-compose.yml (اپلیکیشن + Nginx + Certbot SSL)، تنظیمات Nginx با <code className="font-mono ltr-inline">proxy_buffering off</code> برای SSE، فایل <code className="font-mono ltr-inline">.env.example</code> و اسکریپت‌های <code className="font-mono ltr-inline">deploy.sh</code> و <code className="font-mono ltr-inline">backup.sh</code> مناسب Cron.
+            </p>
+            <button
+              type="button"
+              onClick={() => void downloadAuthenticatedFile('/api/admin/deploy-kit', 'dehkadeh-noc-ubuntu-deploy.zip')}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0c3d68]"
+            >
+              <Download className="h-4 w-4" />
+              دانلود بسته استقرار اوبونتو (.zip)
+            </button>
+          </div>
+
+          <div className="rounded-xl border border-slate-200/80 glass-surface p-6 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">بکاپ آنلاین دستی از SQLite و پیوست‌ها</h3>
+            <p className="text-xs leading-6 text-slate-600">
+              یک نسخه پایدار و ایمن (از طریق دستور <code className="font-mono ltr-inline">VACUUM INTO</code> در حالت WAL) از کل پایگاه داده به‌همراه پوشه پیوست‌های دیسک سرور در قالب فایل ZIP تولید و دانلود می‌شود.
+            </p>
+            <button
+              type="button"
+              onClick={() => void downloadAuthenticatedFile('/api/admin/backup', `noc-backup-${new Date().toISOString().slice(0, 10)}.zip`)}
+              className="inline-flex items-center gap-2 rounded-lg border border-[#0F4C81] bg-white px-4 py-2.5 text-xs font-semibold text-[#0F4C81] hover:bg-sky-50"
+            >
+              <DatabaseBackup className="h-4 w-4" />
+              دانلود بکاپ کامل دیتابیس و پیوست‌ها (.zip)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: WORDPRESS MIGRATION WIZARD */}
+      {tab === 'migration' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+            <div className="rounded-xl border border-slate-200/80 glass-surface p-6 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900">مرحله ۱: دریافت اسکریپت PHP استخراج از وردپرس</h3>
+              <p className="text-xs leading-6 text-slate-600">
+                فایل <code className="font-mono ltr-inline">noc-wp-export.php</code> را در روت وردپرس قرار دهید، با حساب مدیر کل دانلود JSON را انجام دهید (پشتیبانی از <code className="font-mono ltr-inline">network_ticket</code> / <code className="font-mono ltr-inline">netsupport_ticket</code>، کاربران، سازمان‌ها، مستندات و وظایف) و سپس فایل PHP را حذف کنید.
+              </p>
+              <button
+                type="button"
+                onClick={() => void downloadAuthenticatedFile('/api/admin/migration/wp-exporter-php', 'noc-wp-export.php')}
+                className="inline-flex items-center gap-2 rounded-lg border border-[#0F4C81] bg-white px-4 py-2 text-xs font-semibold text-[#0F4C81] hover:bg-sky-50"
+              >
+                <Download className="h-4 w-4" />
+                دانلود اسکریپت noc-wp-export.php
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 glass-surface p-6 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900">مرحله ۲: بارگذاری فایل JSON و پیش‌نمایش</h3>
+              <p className="text-xs leading-6 text-slate-600">
+                سیستم به‌صورت خودکار رکوردهای جدید و تکراری را شناسایی کرده و انتقال را به‌شکل تراکنشی و Idempotent (بدون ایجاد داده تکراری) درون SQLite انجام می‌دهد.
+              </p>
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3d68]">
+                <Upload className="h-4 w-4" />
+                <span>انتخاب فایل JSON مهاجرت</span>
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(e) => void handleMigrationFile(e.target.files?.[0])}
+                />
+              </label>
+            </div>
+          </div>
+
+          {migPreview && (
+            <div className="rounded-xl border border-slate-200/80 glass-surface p-6 space-y-4">
+              <h4 className="text-sm font-bold text-slate-900">پیش‌نمایش رکوردهای شناسایی‌شده</h4>
+              <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
+                {[
+                  { label: 'سازمان‌ها', d: migPreview.organizations },
+                  { label: 'کاربران', d: migPreview.users },
+                  { label: 'تیکت‌ها', d: migPreview.tickets },
+                  { label: 'پاسخ‌ها', d: migPreview.replies },
+                  { label: 'مستندات فنی', d: migPreview.kbDocs },
+                  { label: 'وظایف', d: migPreview.tasks },
+                ].map((item) => (
+                  <div key={item.label} className="rounded-lg border border-slate-200 bg-white p-3">
+                    <div className="text-slate-500">{item.label}</div>
+                    <div className="mt-1 font-mono text-base font-bold tabular-nums text-slate-900">{item.d.total}</div>
+                    <div className="mt-0.5 text-[11px] text-emerald-700">جدید: {item.d.newCount} · تکراری: {item.d.duplicateCount}</div>
+                  </div>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleRunMigrationImport()}
+                className="rounded-lg bg-emerald-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-800"
+              >
+                شروع ایمپورت تراکنشی و بدون تکرار
+              </button>
+            </div>
+          )}
+
+          {migResult && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-5 text-xs leading-7 text-emerald-900">
+              <div className="font-bold text-sm mb-1">گزارش نهایی انتقال داده:</div>
+              <div>سازمان‌ها: {migResult.importedOrganizations} جدید (ردشده: {migResult.skippedOrganizations}) · کاربران: {migResult.importedUsers} جدید (ردشده: {migResult.skippedUsers})</div>
+              <div>تیکت‌ها: {migResult.importedTickets} جدید (ردشده: {migResult.skippedTickets}) · پاسخ‌ها: {migResult.importedReplies} جدید (ردشده: {migResult.skippedReplies})</div>
+              <div>مستندات فنی: {migResult.importedKbDocs} جدید · وظایف: {migResult.importedTasks} جدید · تنظیمات: {migResult.settingsUpdated ? 'به‌روزرسانی شد' : 'بدون تغییر'}</div>
+              {migResult.errors.length > 0 && <div className="text-rose-700 mt-1">خطاها: {migResult.errors.join(' | ')}</div>}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
