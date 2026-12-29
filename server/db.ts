@@ -7,6 +7,7 @@ import type {
   BrandingSettings,
   ChatMessage,
   ChatSession,
+  DomainSettings,
   KnowledgeDoc,
   MigrationPreview,
   MigrationResult,
@@ -286,6 +287,27 @@ export function getBrandingSettings(): BrandingSettings {
     emergencyPhone: getSetting('brand_emergency_phone', '۰۲۱-۸۸۵۴۰۰۱۲'),
     supportHours: getSetting('brand_support_hours', 'پاسخگویی ۲۴ ساعته در ۷ روز هفته'),
     footerNote: getSetting('brand_footer_note', 'تمامی حقوق برای سامانه پشتیبانی دهکده مجازی وب محفوظ است.'),
+  };
+}
+
+export function getDomainSettings(): DomainSettings {
+  let envDomain = (process.env.DOMAIN || '').trim();
+  if (!envDomain && process.env.APP_URL) {
+    try {
+      envDomain = new URL(process.env.APP_URL).hostname;
+    } catch {
+      envDomain = '';
+    }
+  }
+  const envSsl = (process.env.ENABLE_SSL || '').toLowerCase();
+  const sslDefault = envSsl === 'y' || envSsl === 'true' || envSsl === '1' || (process.env.APP_URL || '').startsWith('https://');
+  return {
+    domain: getSetting('server_domain', envDomain),
+    sslEmail: getSetting('ssl_email', process.env.SSL_EMAIL || ''),
+    sslEnabled: getSetting('ssl_enabled', sslDefault ? '1' : '0') === '1',
+    httpPort: Number(getSetting('http_port', process.env.HTTP_PORT || '80')) || 80,
+    httpsPort: Number(getSetting('https_port', process.env.HTTPS_PORT || '443')) || 443,
+    lastUpdatedAt: getSetting('server_domain_updated_at', '') || undefined,
   };
 }
 

@@ -4,8 +4,11 @@ import {
   Archive,
   Bell,
   Building2,
+  Check,
+  Copy,
   DatabaseBackup,
   Download,
+  Globe,
   Palette,
   Pencil,
   Play,
@@ -13,6 +16,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  ShieldCheck,
   Trash2,
   Upload,
   Users,
@@ -20,6 +24,7 @@ import {
 import { apiRequest, downloadAuthenticatedFile } from '../lib/api';
 import type {
   BrandingSettings,
+  DomainSettings,
   MigrationPreview,
   MigrationResult,
   NotificationLog,
@@ -122,6 +127,21 @@ export const AdminSettingsView: React.FC<Props> = ({
   const [resetSubmitting, setResetSubmitting] = useState(false);
   const [resetModalError, setResetModalError] = useState('');
 
+  // Domain & SSL state
+  const [domainDraft, setDomainDraft] = useState<DomainSettings>({
+    domain: '',
+    sslEmail: '',
+    sslEnabled: true,
+    httpPort: 80,
+    httpsPort: 443,
+  });
+  const [domainCommand, setDomainCommand] = useState('');
+  const [domainEmailWarning, setDomainEmailWarning] = useState<string | null>(null);
+  const [domainDnsResult, setDomainDnsResult] = useState<{ ok: boolean; addresses: string[]; error?: string; isIp?: boolean } | null>(null);
+  const [domainChecking, setDomainChecking] = useState(false);
+  const [domainSaving, setDomainSaving] = useState(false);
+  const [domainCopied, setDomainCopied] = useState(false);
+
   useEffect(() => {
     setBrandDraft(branding);
   }, [branding]);
@@ -129,8 +149,77 @@ export const AdminSettingsView: React.FC<Props> = ({
   useEffect(() => {
     if (tab === 'notifications') {
       void loadNotifData();
+    } else if (tab === 'deploy') {
+      void loadDomainSettings();
     }
   }, [tab]);
+
+  const loadDomainSettings = async () => {
+    try {
+      const res = await apiRequest<{
+        settings: DomainSettings;
+        command: string;
+        emailWarning: string | null;
+      }>('/api/settings/domain');
+      setDomainDraft(res.settings);
+      setDomainCommand(res.command);
+      setDomainEmailWarning(res.emailWarning);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در دریافت تنظیمات دامنه');
+    }
+  };
+
+  const handleSaveDomain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    setDomainSaving(true);
+    try {
+      const res = await apiRequest<{
+        settings: DomainSettings;
+        command: string;
+        emailWarning: string | null;
+      }>('/api/settings/domain', {
+        method: 'PUT',
+        body: JSON.stringify(domainDraft),
+      });
+      setDomainDraft(res.settings);
+      setDomainCommand(res.command);
+      setDomainEmailWarning(res.emailWarning);
+      setNotice('تنظیمات دامنه و SSL ذخیره شد. اکنون دستور زیر را روی سرور اوبونتو اجرا کنید تا گواهی SSL صادر و Nginx تنظیم شود.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در ذخیره تنظیمات دامنه');
+    } finally {
+      setDomainSaving(false);
+    }
+  };
+
+  const handleCheckDomainDns = async () => {
+    resetMessages();
+    setDomainDnsResult(null);
+    setDomainChecking(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; addresses: string[]; error?: string; isIp?: boolean }>(
+        '/api/settings/domain/check',
+        { method: 'POST', body: JSON.stringify({ domain: domainDraft.domain }) }
+      );
+      setDomainDnsResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در بررسی DNS');
+    } finally {
+      setDomainChecking(false);
+    }
+  };
+
+  const handleCopyDomainCommand = async () => {
+    if (!domainCommand) return;
+    try {
+      await navigator.clipboard.writeText(domainCommand);
+      setDomainCopied(true);
+      setTimeout(() => setDomainCopied(false), 2000);
+    } catch {
+      setError('کپی خودکار انجام نشد؛ لطفاً متن دستور را انتخاب و کپی کنید.');
+    }
+  };
 
   const loadNotifData = async () => {
     try {
@@ -441,7 +530,7 @@ export const AdminSettingsView: React.FC<Props> = ({
     { id: 'users', label: 'مشتریان و کارشناسان', icon: <Users className="h-4 w-4" /> },
     { id: 'branding', label: 'ظاهر و برندینگ', icon: <Palette className="h-4 w-4" /> },
     { id: 'notifications', label: 'اعلان‌ها و چت آنلاین', icon: <Bell className="h-4 w-4" /> },
-    { id: 'deploy', label: 'استقرار، بکاپ و خام‌سازی', icon: <DatabaseBackup className="h-4 w-4" /> },
+    { id: 'deploy', label: 'دامنه، SSL، استقرار و بکاپ', icon: <Globe className="h-4 w-4" /> },
     { id: 'migration', label: 'مهاجرت از وردپرس', icon: <Archive className="h-4 w-4" /> },
   ];
 
@@ -964,9 +1053,163 @@ export const AdminSettingsView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* TAB: UBUNTU DEPLOY, BACKUP & FACTORY RESET */}
+      {/* TAB: DOMAIN, SSL, UBUNTU DEPLOY, BACKUP & FACTORY RESET */}
       {tab === 'deploy' && (
         <div className="space-y-5">
+          {/* Domain & SSL Switcher Card */}
+          <form onSubmit={(e) => void handleSaveDomain(e)} className="rounded-xl border border-sky-200 glass-surface p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="rounded-lg bg-[#0F4C81]/10 p-2 text-[#0F4C81]">
+                  <Globe className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">تغییر دامنه و دریافت گواهی SSL رایگان</h3>
+                  <p className="mt-1 text-xs leading-6 text-slate-600">
+                    نام دامنه جدید و ایمیل گواهی SSL را اینجا ثبت و DNS آن را بررسی کنید، سپس دستور آماده را روی سرور اوبونتو اجرا کنید تا Nginx و Let&apos;s Encrypt خودکار تنظیم و فعال شوند.
+                  </p>
+                </div>
+              </div>
+              {domainDraft.lastUpdatedAt && (
+                <span className="text-[11px] text-slate-500">
+                  آخرین تغییر: {formatPersianDate(domainDraft.lastUpdatedAt)}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">نام دامنه یا IP جدید</label>
+                <div className="flex gap-2">
+                  <input
+                    dir="ltr"
+                    required
+                    value={domainDraft.domain}
+                    onChange={(e) => setDomainDraft({ ...domainDraft, domain: e.target.value })}
+                    placeholder="noc.example.ir"
+                    className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={domainChecking || !domainDraft.domain.trim()}
+                    onClick={() => void handleCheckDomainDns()}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {domainChecking ? 'در حال بررسی...' : 'بررسی DNS'}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">ایمیل جهت دریافت و تمدید SSL</label>
+                <input
+                  dir="ltr"
+                  type="email"
+                  disabled={!domainDraft.sslEnabled}
+                  value={domainDraft.sslEmail}
+                  onChange={(e) => setDomainDraft({ ...domainDraft, sslEmail: e.target.value })}
+                  placeholder="admin@example.ir"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs disabled:bg-slate-100 disabled:text-slate-400"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-5 text-xs text-slate-700">
+              <label className="inline-flex items-center gap-2 cursor-pointer font-semibold">
+                <input
+                  type="checkbox"
+                  checked={domainDraft.sslEnabled}
+                  onChange={(e) => setDomainDraft({ ...domainDraft, sslEnabled: e.target.checked })}
+                />
+                <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                فعال‌سازی گواهی HTTPS رایگان (Let&apos;s Encrypt)
+              </label>
+              <div className="flex items-center gap-2">
+                <span className="text-slate-500">پورت HTTP:</span>
+                <input
+                  dir="ltr"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={domainDraft.httpPort}
+                  onChange={(e) => setDomainDraft({ ...domainDraft, httpPort: Number(e.target.value) || 80 })}
+                  className="w-20 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs"
+                />
+                <span className="text-slate-500">HTTPS:</span>
+                <input
+                  dir="ltr"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={domainDraft.httpsPort}
+                  onChange={(e) => setDomainDraft({ ...domainDraft, httpsPort: Number(e.target.value) || 443 })}
+                  className="w-20 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            {domainEmailWarning && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+                {domainEmailWarning}
+              </div>
+            )}
+
+            {domainDnsResult && (
+              <div className={`rounded-lg border px-3.5 py-2 text-xs ${domainDnsResult.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-rose-200 bg-rose-50 text-rose-800'}`}>
+                {domainDnsResult.ok ? (
+                  <span>
+                    DNS فعال است — آدرس IP شناسایی‌شده:{' '}
+                    <code className="font-mono ltr-inline font-semibold">{domainDnsResult.addresses.join(', ')}</code>
+                    {!domainDnsResult.isIp && ' (مطمئن شوید همین IP مربوط به سرور اوبونتوی شماست).'}
+                  </span>
+                ) : (
+                  <span>رکورد DNS یافت نشد: {domainDnsResult.error}</span>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="submit"
+                disabled={domainSaving}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3d68] disabled:opacity-60"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                {domainSaving ? 'در حال ذخیره...' : 'ذخیره دامنه و ساخت دستور SSL'}
+              </button>
+              {domainDraft.domain && (
+                <button
+                  type="button"
+                  onClick={() => void downloadAuthenticatedFile('/api/admin/domain-script', 'change-domain-ssl.sh')}
+                  className="inline-flex items-center gap-2 rounded-lg border border-[#0F4C81] bg-white px-4 py-2 text-xs font-semibold text-[#0F4C81] hover:bg-sky-50"
+                >
+                  <Download className="h-4 w-4" />
+                  دانلود اسکریپت تغییر دامنه (.sh)
+                </button>
+              )}
+            </div>
+
+            {domainCommand && (
+              <div className="rounded-lg border border-slate-200 bg-slate-900 p-3.5 text-slate-100 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+                  <span>دستور آماده اجرا روی سرور اوبونتو (SSH):</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyDomainCommand()}
+                    className="inline-flex items-center gap-1 rounded bg-slate-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-600"
+                  >
+                    {domainCopied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    {domainCopied ? 'کپی شد' : 'کپی دستور'}
+                  </button>
+                </div>
+                <pre dir="ltr" className="overflow-x-auto font-mono text-xs text-emerald-300">{domainCommand}</pre>
+                <p className="text-[11px] leading-5 text-slate-400">
+                  به دلیل اصول امنیتی، کانتینر وب دسترسی ریشه (root) به Docker سرور ندارد؛ بنابراین برای صدور یا تغییر واقعی گواهی SSL کافی است همین یک خط را روی سرور بزنید.
+                </p>
+              </div>
+            )}
+          </form>
+
           <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
             <div className="rounded-xl border border-slate-200/80 glass-surface p-6 space-y-4">
               <h3 className="text-base font-bold text-slate-900">بسته آماده استقرار روی سرور اوبونتو (ZIP)</h3>

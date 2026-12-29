@@ -256,6 +256,15 @@ export interface BrandingSettings {
   footerNote: string;
 }
 
+export interface DomainSettings {
+  domain: string;
+  sslEmail: string;
+  sslEnabled: boolean;
+  httpPort: number;
+  httpsPort: number;
+  lastUpdatedAt?: string;
+}
+
 export interface AuthBootstrapStatus {
   needsSetup: boolean;
   hasEnvPasscode: boolean;

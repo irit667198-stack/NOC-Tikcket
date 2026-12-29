@@ -4,11 +4,13 @@ import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import http from 'node:http';
 import {
   db,
   factoryResetSystem,
   getBrandingSettings,
+  getDomainSettings,
   getPublicNotificationSettings,
   getRawNotificationConfig,
   importWpMigration,
@@ -1468,6 +1470,157 @@ app.post('/api/notifications/test', requireRole('admin'), async (req, res) => {
 app.post('/api/notifications/run-scheduler', requireRole('admin'), async (_req, res) => {
   const stats = await runOverdueAndAutoCloseCheck();
   res.json({ ok: true, stats });
+});
+
+// === DOMAIN & SSL MANAGEMENT ===
+function normalizeDomainHost(raw: string): string {
+  let d = String(raw || '').trim().toLowerCase().replace(/\s+/g, '');
+  d = d.replace(/^https?:\/\//, '');
+  d = d.split('/')[0].split('?')[0].split('#')[0].split(':')[0];
+  return d;
+}
+
+function isIpv4Address(host: string): boolean {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
+}
+
+function isValidDomainOrIp(host: string): boolean {
+  if (!host) return false;
+  if (isIpv4Address(host)) return true;
+  if (host.length > 253) return false;
+  return /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host);
+}
+
+function isValidSslEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 160;
+}
+
+function detectEmailTypo(email: string): string | null {
+  const lower = email.toLowerCase();
+  if (lower.endsWith('@gamil.com') || lower.endsWith('@gmial.com') || lower.endsWith('@gmail.ir')) {
+    return 'احتمال خطای تایپی در ایمیل (آیا منظورتان gmail.com است؟).';
+  }
+  if (lower.endsWith('@yaho.com') || lower.endsWith('@yhoo.com')) {
+    return 'احتمال خطای تایپی در ایمیل (آیا منظورتان yahoo.com است؟).';
+  }
+  if (lower.endsWith('@hotmal.com')) {
+    return 'احتمال خطای تایپی در ایمیل (آیا منظورتان hotmail.com است؟).';
+  }
+  return null;
+}
+
+function buildChangeDomainCommand(settings: { domain: string; sslEmail: string; sslEnabled: boolean }): string {
+  if (!settings.domain) return 'cd /opt/dehkadeh-noc && sudo bash deploy.sh --change-domain';
+  if (!settings.sslEnabled || isIpv4Address(settings.domain)) {
+    return `cd /opt/dehkadeh-noc && sudo bash deploy.sh --change-domain ${settings.domain} --http-only`;
+  }
+  const emailArg = settings.sslEmail ? ` ${settings.sslEmail}` : '';
+  return `cd /opt/dehkadeh-noc && sudo bash deploy.sh --change-domain ${settings.domain}${emailArg}`;
+}
+
+app.get('/api/settings/domain', requireRole('admin'), (_req, res) => {
+  const settings = getDomainSettings();
+  res.json({
+    settings,
+    command: buildChangeDomainCommand(settings),
+    emailWarning: settings.sslEmail ? detectEmailTypo(settings.sslEmail) : null,
+  });
+});
+
+app.put('/api/settings/domain', requireRole('admin'), (req, res) => {
+  const rawDomain = normalizeDomainHost(String(req.body?.domain || ''));
+  const sslEnabled = Boolean(req.body?.sslEnabled);
+  const sslEmail = String(req.body?.sslEmail || '').trim().toLowerCase();
+  const httpPort = Math.min(65535, Math.max(1, Number(req.body?.httpPort || 80) || 80));
+  const httpsPort = Math.min(65535, Math.max(1, Number(req.body?.httpsPort || 443) || 443));
+
+  if (!isValidDomainOrIp(rawDomain)) {
+    res.status(400).json({ error: 'نام دامنه یا IP معتبر نیست (مثال: noc.example.ir).' });
+    return;
+  }
+  if (sslEnabled && isIpv4Address(rawDomain)) {
+    res.status(400).json({ error: 'برای دریافت گواهی SSL رایگان Let\'s Encrypt باید نام دامنه وارد کنید (نه IP).' });
+    return;
+  }
+  if (sslEnabled && !isValidSslEmail(sslEmail)) {
+    res.status(400).json({ error: 'برای دریافت گواهی SSL وارد کردن یک ایمیل معتبر الزامی است.' });
+    return;
+  }
+  if (sslEmail && !isValidSslEmail(sslEmail)) {
+    res.status(400).json({ error: 'فرمت ایمیل واردشده معتبر نیست.' });
+    return;
+  }
+
+  setSetting('server_domain', rawDomain);
+  setSetting('ssl_email', sslEmail);
+  setSetting('ssl_enabled', sslEnabled ? '1' : '0');
+  setSetting('http_port', String(httpPort));
+  setSetting('https_port', String(httpsPort));
+  setSetting('server_domain_updated_at', new Date().toISOString());
+
+  const settings = getDomainSettings();
+  res.json({
+    settings,
+    command: buildChangeDomainCommand(settings),
+    emailWarning: sslEmail ? detectEmailTypo(sslEmail) : null,
+  });
+});
+
+app.post('/api/settings/domain/check', requireRole('admin'), async (req, res) => {
+  const host = normalizeDomainHost(String(req.body?.domain || ''));
+  if (!isValidDomainOrIp(host)) {
+    res.status(400).json({ ok: false, error: 'نام دامنه یا IP نامعتبر است.' });
+    return;
+  }
+  if (isIpv4Address(host)) {
+    res.json({ ok: true, domain: host, isIp: true, addresses: [host] });
+    return;
+  }
+  try {
+    const records = await dns.lookup(host, { all: true });
+    res.json({
+      ok: records.length > 0,
+      domain: host,
+      isIp: false,
+      addresses: records.map((r) => r.address),
+    });
+  } catch (err) {
+    res.json({
+      ok: false,
+      domain: host,
+      isIp: false,
+      addresses: [],
+      error: err instanceof Error ? err.message : 'رکورد DNS برای این دامنه یافت نشد.',
+    });
+  }
+});
+
+app.get('/api/admin/domain-script', requireRole('admin'), (_req, res) => {
+  const s = getDomainSettings();
+  if (!isValidDomainOrIp(s.domain)) {
+    res.status(400).json({ error: 'ابتدا یک دامنه معتبر در بخش دامنه و SSL ذخیره کنید.' });
+    return;
+  }
+  const args = s.sslEnabled && !isIpv4Address(s.domain) && isValidSslEmail(s.sslEmail)
+    ? `--change-domain '${s.domain}' '${s.sslEmail}'`
+    : `--change-domain '${s.domain}' --http-only`;
+  const script = `#!/usr/bin/env bash
+set -euo pipefail
+# Dehkadeh Web NOC - Domain & SSL Switcher
+# این اسکریپت را در پوشه پروژه روی سرور اوبونتو (مثال: /opt/dehkadeh-noc) اجرا کنید.
+SCRIPT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+if [ ! -f ./deploy.sh ]; then
+  echo "فایل deploy.sh یافت نشد. لطفاً در مسیر نصب سامانه (مثال: /opt/dehkadeh-noc) اجرا کنید." >&2
+  exit 1
+fi
+bash ./deploy.sh ${args}
+`;
+  res.setHeader('Content-Type', 'application/x-sh; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="change-domain-ssl.sh"');
+  res.send(script);
 });
 
 // === UBUNTU DEPLOYMENT KIT & ONLINE BACKUP ===

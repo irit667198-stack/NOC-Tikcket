@@ -38,6 +38,7 @@ usage() {
 Usage / نحوه استفاده:
   sudo bash deploy.sh                           # نصب تعاملی (پیشنهادی - تمام اطلاعات را می‌پرسد)
   sudo bash deploy.sh <domain> <ssl-email>      # نصب سریع با آرگومان
+  sudo bash deploy.sh --change-domain <domain> <email>  # تغییر دامنه و دریافت SSL جدید
   sudo bash deploy.sh --retry-ssl               # تلاش مجدد برای دریافت گواهی SSL
   sudo bash deploy.sh --update                  # به‌روزرسانی از گیتهاب و ری‌بیلد کانتینرها
   sudo bash deploy.sh --help                    # نمایش راهنما
@@ -478,6 +479,65 @@ case "${1:-}" in
       set_env_key SSL_EMAIL "$SSL_EMAIL" .env
       docker compose up -d noc-app
       ok "آدرس جدید سامانه: https://${DOMAIN}"
+    fi
+    exit 0
+    ;;
+  --change-domain)
+    banner
+    ensure_docker
+    if [ ! -f .env ]; then
+      err "فایل .env یافت نشد. ابتدا sudo bash deploy.sh را اجرا کنید."
+      exit 1
+    fi
+    RAW_NEW_DOMAIN="${2:-}"
+    NEW_EMAIL="${3:-}"
+    SSL_FLAG="${4:-}"
+    if [ -z "$RAW_NEW_DOMAIN" ]; then
+      ask "New Domain or IP (نام دامنه یا IP جدید)" "$(get_env_value DOMAIN .env)" RAW_NEW_DOMAIN
+    fi
+    DOMAIN="$(normalize_domain "$RAW_NEW_DOMAIN")"
+    if ! is_valid_host "$DOMAIN"; then
+      err "نام دامنه یا IP نامعتبر است: $DOMAIN"
+      exit 1
+    fi
+    WANT_SSL="y"
+    if [ "$SSL_FLAG" = "--http-only" ] || [ "$NEW_EMAIL" = "--http-only" ] || is_ipv4 "$DOMAIN"; then
+      WANT_SSL="n"
+      [ "$NEW_EMAIL" = "--http-only" ] && NEW_EMAIL=""
+    else
+      if [ -z "$NEW_EMAIL" ]; then
+        ask "Email for SSL notifications (ایمیل گواهی SSL)" "$(get_env_value SSL_EMAIL .env)" NEW_EMAIL
+      fi
+      if ! is_valid_email "$NEW_EMAIL"; then
+        err "فرمت ایمیل نامعتبر است: $NEW_EMAIL"
+        exit 1
+      fi
+    fi
+
+    info "در حال تغییر دامنه به $DOMAIN ..."
+    set_env_key DOMAIN "$DOMAIN" .env
+    write_nginx_http "$DOMAIN"
+    docker compose up -d noc-app nginx
+    wait_for_app_health || true
+    docker compose exec -T nginx nginx -s reload || true
+
+    if [ "$WANT_SSL" = "y" ]; then
+      set_env_key SSL_EMAIL "$NEW_EMAIL" .env
+      if issue_ssl_cert "$DOMAIN" "$NEW_EMAIL"; then
+        set_env_key APP_URL "https://${DOMAIN}" .env
+        set_env_key ENABLE_SSL "y" .env
+        docker compose up -d noc-app
+        ok "دامنه و گواهی SSL با موفقیت تغییر یافت: https://${DOMAIN}"
+      else
+        set_env_key APP_URL "http://${DOMAIN}" .env
+        set_env_key ENABLE_SSL "n" .env
+        docker compose up -d noc-app
+      fi
+    else
+      set_env_key APP_URL "http://${DOMAIN}" .env
+      set_env_key ENABLE_SSL "n" .env
+      docker compose up -d noc-app
+      ok "دامنه بدون SSL روی HTTP فعال شد: http://${DOMAIN}"
     fi
     exit 0
     ;;
