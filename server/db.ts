@@ -611,7 +611,72 @@ export function createOnlineBackupFile(): string {
   return filePath;
 }
 
+export function factoryResetSystem(
+  mode: 'operational' | 'full',
+  currentAdminId: string
+): { backupFileName: string; deletedUploadFiles: number } {
+  fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupFileName = `pre-reset-${stamp}.sqlite`;
+  const backupPath = path.join(BACKUPS_DIR, backupFileName);
+  const escapedBackup = backupPath.replaceAll("'", "''");
+  db.exec(`VACUUM INTO '${escapedBackup}';`);
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec('DELETE FROM attachments;');
+    db.exec('DELETE FROM ticket_messages;');
+    db.exec('DELETE FROM tickets;');
+    db.exec('DELETE FROM chat_messages;');
+    db.exec('DELETE FROM chat_sessions;');
+    db.exec('DELETE FROM kb_docs;');
+    db.exec('DELETE FROM tech_tasks;');
+    db.exec('DELETE FROM notification_logs;');
+    db.exec('DELETE FROM organizations;');
+
+    if (mode === 'full') {
+      db.exec('DELETE FROM sessions;');
+      db.exec('DELETE FROM users;');
+      db.exec('DELETE FROM settings;');
+    } else {
+      db.prepare('DELETE FROM sessions WHERE user_id != ?').run(currentAdminId);
+      db.prepare('DELETE FROM users WHERE id != ?').run(currentAdminId);
+    }
+
+    const now = new Date().toISOString();
+    db.prepare('INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)').run('ticket_seq', '1000', now);
+    db.prepare('INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)').run('system_initialized_blank', 'true', now);
+    db.exec('PRAGMA foreign_keys = ON;');
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    db.exec('PRAGMA foreign_keys = ON;');
+    throw err;
+  }
+
+  let deletedUploadFiles = 0;
+  if (fs.existsSync(UPLOADS_DIR)) {
+    for (const entry of fs.readdirSync(UPLOADS_DIR)) {
+      const target = path.resolve(UPLOADS_DIR, path.basename(entry));
+      if (!target.startsWith(UPLOADS_DIR + path.sep)) continue;
+      try {
+        const st = fs.statSync(target);
+        if (st.isFile()) {
+          fs.unlinkSync(target);
+          deletedUploadFiles++;
+        }
+      } catch {
+        // ignore individual file errors
+      }
+    }
+  }
+
+  return { backupFileName, deletedUploadFiles };
+}
+
 export function seedInitialOperationalData(): void {
+  if (getSetting('system_initialized_blank') === 'true') return;
   const orgCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM organizations').get() as { cnt: number };
   if (Number(orgCountRow.cnt) > 0) return;
 
@@ -897,12 +962,18 @@ export function seedInitialOperationalData(): void {
 // WordPress Migration Preview & Transactional Idempotent Import
 export interface WpMigrationPayload {
   organizations?: Array<Record<string, unknown>>;
+  orgs?: Array<Record<string, unknown>>;
+  companies?: Array<Record<string, unknown>>;
   users?: Array<Record<string, unknown>>;
   tickets?: Array<Record<string, unknown>>;
   replies?: Array<Record<string, unknown>>;
   kb_docs?: Array<Record<string, unknown>>;
   kbDocs?: Array<Record<string, unknown>>;
+  knowledge_base?: Array<Record<string, unknown>>;
+  docs?: Array<Record<string, unknown>>;
   tasks?: Array<Record<string, unknown>>;
+  reminders?: Array<Record<string, unknown>>;
+  tech_tasks?: Array<Record<string, unknown>>;
   settings?: Record<string, unknown>;
 }
 
@@ -910,13 +981,130 @@ function getWpId(item: Record<string, unknown>): string {
   return String(item.wp_id ?? item.external_wp_id ?? item.id ?? '').trim();
 }
 
+function isJunkOrgName(raw: string): boolean {
+  const s = raw.trim().toLowerCase();
+  if (!s || s.length < 2) return true;
+  if (s.startsWith('--') || s.endsWith('--')) return true;
+  return [
+    'other',
+    'none',
+    'null',
+    'n/a',
+    'unknown',
+    'سایر',
+    'عمومی',
+    'نامشخص',
+    'بدون سازمان',
+    'انتخاب نام سازمان',
+  ].some((j) => s === j || s.includes('انتخاب نام سازمان'));
+}
+
+function extractOrgFromDisplayName(rawName: string): { cleanName: string; orgName: string } {
+  const trimmed = rawName.trim();
+  const match = trimmed.match(/^(.*?)\s*\(([^()]{2,80})\)\s*$/);
+  if (!match) return { cleanName: trimmed, orgName: '' };
+  const candidateOrg = match[2].trim();
+  if (isJunkOrgName(candidateOrg)) {
+    return { cleanName: match[1].trim() || trimmed, orgName: '' };
+  }
+  let cleanName = match[1].trim();
+  // Collapse duplicate trailing org in parens like "iman ahmadi (DMWEB) (DMWEB)"
+  const dupMatch = cleanName.match(/^(.*?)\s*\(([^()]{2,80})\)\s*$/);
+  if (dupMatch && dupMatch[2].trim().toLowerCase() === candidateOrg.toLowerCase()) {
+    cleanName = dupMatch[1].trim();
+  }
+  return { cleanName: cleanName || trimmed, orgName: candidateOrg };
+}
+
+function normalizeWpPriority(raw: unknown): TicketPriority {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (v === 'p1' || v === 'critical' || v === 'urgent' || v === 'emergency' || v === 'بحرانی') return 'P1';
+  if (v === 'p2' || v === 'high' || v === 'فوری' || v === 'بالا') return 'P2';
+  if (v === 'p3' || v === 'medium' || v === 'normal' || v === 'متوسط') return 'P3';
+  if (v === 'p4' || v === 'low' || v === 'عادی' || v === 'پایین') return 'P4';
+  return 'P3';
+}
+
+function normalizeWpStatus(raw: unknown): TicketStatus {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (v === 'new' || v === 'open' || v === 'جدید') return 'new';
+  if (v === 'in_progress' || v === 'in-progress' || v === 'processing' || v === 'در حال بررسی') return 'in_progress';
+  if (v === 'answered' || v === 'replied' || v === 'پاسخ داده شده') return 'answered';
+  if (v === 'waiting_customer' || v === 'waiting' || v === 'pending' || v === 'on-hold') return 'waiting_customer';
+  if (v === 'resolved' || v === 'done' || v === 'completed' || v === 'solved' || v === 'برطرف شده') return 'resolved';
+  if (v === 'closed' || v === 'archive' || v === 'بسته شده') return 'closed';
+  return 'new';
+}
+
+function getArrayField(payload: WpMigrationPayload, ...keys: Array<keyof WpMigrationPayload>): Array<Record<string, unknown>> {
+  for (const k of keys) {
+    const val = payload[k];
+    if (Array.isArray(val) && val.length > 0) return val;
+  }
+  return [];
+}
+
+function collectOrganizationsForMigration(payload: WpMigrationPayload): {
+  explicit: Array<Record<string, unknown>>;
+  effective: Array<Record<string, unknown>>;
+  autoDetectedCount: number;
+} {
+  const explicit = getArrayField(payload, 'organizations', 'orgs', 'companies');
+  const seenNames = new Set<string>();
+  const effective: Array<Record<string, unknown>> = [];
+
+  for (const o of explicit) {
+    const name = String(o.name ?? o.title ?? '').trim();
+    if (!name || isJunkOrgName(name)) continue;
+    seenNames.add(name.toLowerCase());
+    effective.push({ ...o, name });
+  }
+
+  let autoDetectedCount = 0;
+  const registerAutoOrg = (candidate: string) => {
+    const name = candidate.trim();
+    if (!name || isJunkOrgName(name)) return;
+    const key = name.toLowerCase();
+    if (seenNames.has(key)) return;
+    seenNames.add(key);
+    autoDetectedCount++;
+    effective.push({
+      wp_id: `auto_org_${name.slice(0, 40)}`,
+      name,
+      sla_tier: 'silver',
+    });
+  };
+
+  for (const u of getArrayField(payload, 'users')) {
+    const direct = String(u.organization_name ?? u.company ?? '').trim();
+    if (direct && !isJunkOrgName(direct)) {
+      registerAutoOrg(direct);
+    } else {
+      const { orgName } = extractOrgFromDisplayName(String(u.full_name ?? u.display_name ?? ''));
+      if (orgName) registerAutoOrg(orgName);
+    }
+  }
+
+  for (const t of getArrayField(payload, 'tickets')) {
+    const direct = String(t.organization_name ?? '').trim();
+    if (direct && !isJunkOrgName(direct)) {
+      registerAutoOrg(direct);
+    } else {
+      const { orgName } = extractOrgFromDisplayName(String(t.customer_name ?? ''));
+      if (orgName) registerAutoOrg(orgName);
+    }
+  }
+
+  return { explicit, effective, autoDetectedCount };
+}
+
 export function previewWpMigration(payload: WpMigrationPayload): MigrationPreview {
-  const orgs = Array.isArray(payload.organizations) ? payload.organizations : [];
-  const users = Array.isArray(payload.users) ? payload.users : [];
-  const tickets = Array.isArray(payload.tickets) ? payload.tickets : [];
-  const replies = Array.isArray(payload.replies) ? payload.replies : [];
-  const kbDocs = Array.isArray(payload.kb_docs) ? payload.kb_docs : Array.isArray(payload.kbDocs) ? payload.kbDocs : [];
-  const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+  const { effective: orgs, autoDetectedCount } = collectOrganizationsForMigration(payload);
+  const users = getArrayField(payload, 'users');
+  const tickets = getArrayField(payload, 'tickets');
+  const replies = getArrayField(payload, 'replies');
+  const kbDocs = getArrayField(payload, 'kb_docs', 'kbDocs', 'knowledge_base', 'docs');
+  const tasks = getArrayField(payload, 'tasks', 'reminders', 'tech_tasks');
 
   const existsByWpId = (table: string, wpId: string): boolean => {
     if (!wpId) return false;
@@ -963,16 +1151,25 @@ export function previewWpMigration(payload: WpMigrationPayload): MigrationPrevie
 
   let kbDup = 0;
   for (const k of kbDocs) {
-    if (existsByWpId('kb_docs', getWpId(k))) kbDup++;
+    const wpId = getWpId(k);
+    const title = String(k.title ?? '').trim();
+    if (existsByWpId('kb_docs', wpId) || (!wpId && title && db.prepare('SELECT 1 FROM kb_docs WHERE title = ? LIMIT 1').get(title))) {
+      kbDup++;
+    }
   }
 
   let taskDup = 0;
   for (const t of tasks) {
-    if (existsByWpId('tech_tasks', getWpId(t))) taskDup++;
+    const wpId = getWpId(t);
+    const title = String(t.title ?? '').trim();
+    if (existsByWpId('tech_tasks', wpId) || (!wpId && title && db.prepare('SELECT 1 FROM tech_tasks WHERE title = ? LIMIT 1').get(title))) {
+      taskDup++;
+    }
   }
 
   return {
     organizations: { total: orgs.length, newCount: orgs.length - orgDup, duplicateCount: orgDup },
+    autoDetectedOrganizations: autoDetectedCount,
     users: { total: users.length, newCount: users.length - userDup, duplicateCount: userDup },
     tickets: { total: tickets.length, newCount: tickets.length - ticketDup, duplicateCount: ticketDup },
     replies: { total: replies.length, newCount: replies.length - replyDup, duplicateCount: replyDup },
@@ -1001,25 +1198,37 @@ export function importWpMigration(payload: WpMigrationPayload): MigrationResult 
   };
 
   const orgMap = new Map<string, string>();
+  const orgNameMap = new Map<string, string>();
   const userMap = new Map<string, string>();
   const ticketMap = new Map<string, string>();
+  const staffNames = new Set<string>(['admin', 'administrator', 'ایمان احمدی']);
+
+  const existingStaff = db
+    .prepare("SELECT full_name FROM users WHERE role IN ('admin', 'technician')")
+    .all() as Array<{ full_name: string }>;
+  for (const s of existingStaff) {
+    if (s.full_name) staffNames.add(s.full_name.trim().toLowerCase());
+  }
 
   const nowIso = new Date().toISOString();
 
   db.exec('BEGIN IMMEDIATE;');
   try {
-    // 1. Organizations
-    const orgs = Array.isArray(payload.organizations) ? payload.organizations : [];
+    // 1. Organizations (explicit + auto-detected from user/ticket names)
+    const { effective: orgs } = collectOrganizationsForMigration(payload);
     for (const o of orgs) {
       const wpId = getWpId(o) || null;
       const name = String(o.name ?? '').trim();
-      if (!name) continue;
+      if (!name || isJunkOrgName(name)) continue;
       const existing = (wpId
-        ? db.prepare('SELECT id FROM organizations WHERE external_wp_id = ?').get(wpId)
-        : null) || db.prepare('SELECT id FROM organizations WHERE name = ?').get(name);
+        ? db.prepare('SELECT id, name FROM organizations WHERE external_wp_id = ?').get(wpId)
+        : null) || db.prepare('SELECT id, name FROM organizations WHERE name = ?').get(name);
       if (existing) {
-        if (wpId) orgMap.set(wpId, String(existing.id));
-        orgMap.set(name, String(existing.id));
+        const exId = String(existing.id);
+        if (wpId) orgMap.set(wpId, exId);
+        orgMap.set(name, exId);
+        orgMap.set(name.toLowerCase(), exId);
+        orgNameMap.set(exId, String(existing.name));
         result.skippedOrganizations++;
         continue;
       }
@@ -1037,36 +1246,59 @@ export function importWpMigration(payload: WpMigrationPayload): MigrationResult 
       );
       if (wpId) orgMap.set(wpId, id);
       orgMap.set(name, id);
+      orgMap.set(name.toLowerCase(), id);
+      orgNameMap.set(id, name);
       result.importedOrganizations++;
     }
 
-    // 2. Users (never elevate imported user silently to admin unless explicitly mapped; technicians/customers)
-    const users = Array.isArray(payload.users) ? payload.users : [];
+    const resolveOrg = (rawRef: string, fallbackName = ''): { id: string | null; name: string } => {
+      const ref = rawRef.trim();
+      const fromRef = orgMap.get(ref) || orgMap.get(ref.toLowerCase());
+      if (fromRef) return { id: fromRef, name: orgNameMap.get(fromRef) || ref };
+      const { orgName } = extractOrgFromDisplayName(fallbackName);
+      if (orgName) {
+        const fromFb = orgMap.get(orgName) || orgMap.get(orgName.toLowerCase());
+        if (fromFb) return { id: fromFb, name: orgNameMap.get(fromFb) || orgName };
+      }
+      return { id: null, name: isJunkOrgName(ref) ? '' : ref };
+    };
+
+    // 2. Users (never elevate imported user silently to admin; link auto-detected orgs cleanly)
+    const users = getArrayField(payload, 'users');
     for (const u of users) {
       const wpId = getWpId(u) || null;
       const email = String(u.email ?? '').trim().toLowerCase();
       const mobile = normalizeIranMobile(String(u.mobile ?? ''));
+      const rawFullName = String(u.full_name ?? u.display_name ?? email ?? mobile ?? 'کاربر وردپرس');
+      const { cleanName } = extractOrgFromDisplayName(rawFullName);
+      const rawOrgRef = String(u.organization_wp_id ?? u.organization_name ?? u.company ?? '').trim();
+      const resolvedOrg = resolveOrg(rawOrgRef, rawFullName);
+
       const existing =
-        (wpId ? db.prepare('SELECT id FROM users WHERE external_wp_id = ?').get(wpId) : null) ||
-        (email ? db.prepare('SELECT id FROM users WHERE lower(email) = ?').get(email) : null) ||
-        (mobile ? db.prepare('SELECT id FROM users WHERE mobile = ?').get(mobile) : null);
+        (wpId ? db.prepare('SELECT id, organization_id FROM users WHERE external_wp_id = ?').get(wpId) : null) ||
+        (email ? db.prepare('SELECT id, organization_id FROM users WHERE lower(email) = ?').get(email) : null) ||
+        (mobile ? db.prepare('SELECT id, organization_id FROM users WHERE mobile = ?').get(mobile) : null);
       if (existing) {
-        if (wpId) userMap.set(wpId, String(existing.id));
+        const exId = String(existing.id);
+        if (wpId) userMap.set(wpId, exId);
+        // Backfill organization link if previously missing
+        if (!existing.organization_id && resolvedOrg.id) {
+          db.prepare('UPDATE users SET organization_id = ? WHERE id = ?').run(resolvedOrg.id, exId);
+        }
         result.skippedUsers++;
         continue;
       }
       const rawRole = String(u.role ?? 'customer');
       const role: UserRole = rawRole === 'technician' ? 'technician' : 'customer';
-      const orgRef = String(u.organization_wp_id ?? u.organization_name ?? u.company ?? '').trim();
-      const orgId = orgMap.get(orgRef) || null;
+      if (role === 'technician' && cleanName) staffNames.add(cleanName.toLowerCase());
       const id = newId('usr');
       db.prepare(
         `INSERT INTO users (id, full_name, email, mobile, password_hash, role, organization_id, specialty, shift_status, bale_chat_id, telegram_chat_id, sms_alerts_enabled, avatar_url, active, external_wp_id, created_at)
          VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, '', 1, ?, ?)`
       ).run(
         id,
-        String(u.full_name ?? u.display_name ?? email ?? mobile ?? 'کاربر وردپرس'),
-        email, mobile, role, orgId,
+        cleanName || rawFullName,
+        email, mobile, role, resolvedOrg.id,
         String(u.specialty ?? ''),
         String(u.shift_status ?? 'on_duty'),
         String(u.bale_chat_id ?? ''),
@@ -1080,32 +1312,38 @@ export function importWpMigration(payload: WpMigrationPayload): MigrationResult 
     }
 
     // 3. Tickets
-    const tickets = Array.isArray(payload.tickets) ? payload.tickets : [];
+    const tickets = getArrayField(payload, 'tickets');
     for (const t of tickets) {
       const wpId = getWpId(t) || null;
       const rawCode = String(t.code ?? '').trim();
+      const rawCustName = String(t.customer_name ?? '').trim();
+      const { cleanName: cleanCustName } = extractOrgFromDisplayName(rawCustName);
+      const rawOrgRef = String(t.organization_wp_id ?? t.organization_name ?? '').trim();
+      const resolvedOrg = resolveOrg(rawOrgRef, rawCustName);
+
       const existing =
-        (wpId ? db.prepare('SELECT id FROM tickets WHERE external_wp_id = ?').get(wpId) : null) ||
-        (rawCode ? db.prepare('SELECT id FROM tickets WHERE code = ?').get(rawCode) : null);
+        (wpId ? db.prepare('SELECT id, organization_id, organization_name FROM tickets WHERE external_wp_id = ?').get(wpId) : null) ||
+        (rawCode ? db.prepare('SELECT id, organization_id, organization_name FROM tickets WHERE code = ?').get(rawCode) : null);
       if (existing) {
-        if (wpId) ticketMap.set(wpId, String(existing.id));
+        const exId = String(existing.id);
+        if (wpId) ticketMap.set(wpId, exId);
+        // Backfill missing organization link on previously imported ticket
+        if (!existing.organization_id && resolvedOrg.id) {
+          db.prepare('UPDATE tickets SET organization_id = ?, organization_name = ? WHERE id = ?').run(resolvedOrg.id, resolvedOrg.name, exId);
+        }
         result.skippedTickets++;
         continue;
       }
       const id = newId('tkt');
       const seq = nextTicketSequence();
       const code = rawCode || generateTicketCode(seq);
-      const orgRef = String(t.organization_wp_id ?? t.organization_name ?? '').trim();
-      const orgId = orgMap.get(orgRef) || null;
       const custRef = String(t.customer_wp_id ?? '').trim();
       const custId = userMap.get(custRef) || null;
       const techRef = String(t.assigned_tech_wp_id ?? '').trim();
       const techId = userMap.get(techRef) || null;
       const createdAt = String(t.created_at ?? nowIso);
-      const priority = (['P1', 'P2', 'P3', 'P4'].includes(String(t.priority)) ? String(t.priority) : 'P3') as TicketPriority;
-      const status = (['new', 'in_progress', 'answered', 'waiting_customer', 'resolved', 'closed'].includes(String(t.status))
-        ? String(t.status)
-        : 'new') as TicketStatus;
+      const priority = normalizeWpPriority(t.priority);
+      const status = normalizeWpStatus(t.status);
 
       db.prepare(
         `INSERT INTO tickets (
@@ -1121,8 +1359,8 @@ export function importWpMigration(payload: WpMigrationPayload): MigrationResult 
         String(t.description ?? ''),
         String(t.category ?? 'cisco_routing_switching'),
         priority, status,
-        orgId, String(t.organization_name ?? ''),
-        custId, String(t.customer_name ?? ''), normalizeIranMobile(String(t.customer_mobile ?? '')), String(t.customer_email ?? ''),
+        resolvedOrg.id, resolvedOrg.name,
+        custId, cleanCustName || rawCustName, normalizeIranMobile(String(t.customer_mobile ?? '')), String(t.customer_email ?? ''),
         techId, String(t.assigned_tech_name ?? ''),
         String(t.created_by_name ?? 'مهاجرت وردپرس'), t.created_on_behalf ? 1 : 0,
         String(t.device_name ?? ''), String(t.device_ip ?? ''), String(t.device_location ?? ''),
@@ -1135,7 +1373,7 @@ export function importWpMigration(payload: WpMigrationPayload): MigrationResult 
     }
 
     // 4. Replies
-    const replies = Array.isArray(payload.replies) ? payload.replies : [];
+    const replies = getArrayField(payload, 'replies');
     for (const r of replies) {
       const wpId = getWpId(r) || null;
       if (wpId && db.prepare('SELECT 1 FROM ticket_messages WHERE external_wp_id = ?').get(wpId)) {
@@ -1152,12 +1390,24 @@ export function importWpMigration(payload: WpMigrationPayload): MigrationResult 
         result.skippedReplies++;
         continue;
       }
+      const rawSender = String(r.sender_name ?? 'کاربر').trim();
+      const { cleanName: cleanSender } = extractOrgFromDisplayName(rawSender);
+      const senderLower = (cleanSender || rawSender).toLowerCase();
+      let senderRole = ['admin', 'technician', 'customer', 'system'].includes(String(r.sender_role))
+        ? String(r.sender_role)
+        : 'customer';
+      if (senderLower.includes('سیستم هوشمند')) {
+        senderRole = 'system';
+      } else if (senderRole === 'customer' && staffNames.has(senderLower)) {
+        senderRole = senderLower === 'admin' || senderLower === 'administrator' ? 'admin' : 'technician';
+      }
+
       db.prepare(
         `INSERT INTO ticket_messages (id, ticket_id, sender_name, sender_role, body, is_internal, is_technical_note, root_cause, cli_commands, external_wp_id, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
-        newId('msg'), ticketId, String(r.sender_name ?? 'کاربر'),
-        ['admin', 'technician', 'customer', 'system'].includes(String(r.sender_role)) ? String(r.sender_role) : 'customer',
+        newId('msg'), ticketId, cleanSender || rawSender,
+        senderRole,
         String(r.body ?? ''), r.is_internal ? 1 : 0, r.is_technical_note ? 1 : 0,
         String(r.root_cause ?? ''), String(r.cli_commands ?? ''), wpId, String(r.created_at ?? nowIso)
       );
@@ -1165,19 +1415,23 @@ export function importWpMigration(payload: WpMigrationPayload): MigrationResult 
     }
 
     // 5. Knowledge Base Docs
-    const kbDocs = Array.isArray(payload.kb_docs) ? payload.kb_docs : Array.isArray(payload.kbDocs) ? payload.kbDocs : [];
+    const kbDocs = getArrayField(payload, 'kb_docs', 'kbDocs', 'knowledge_base', 'docs');
     for (const k of kbDocs) {
       const wpId = getWpId(k) || null;
-      if (wpId && db.prepare('SELECT 1 FROM kb_docs WHERE external_wp_id = ?').get(wpId)) {
+      const title = String(k.title ?? 'مستند فنی').trim();
+      if (
+        (wpId && db.prepare('SELECT 1 FROM kb_docs WHERE external_wp_id = ?').get(wpId)) ||
+        (!wpId && title && db.prepare('SELECT 1 FROM kb_docs WHERE title = ?').get(title))
+      ) {
         result.skippedKbDocs++;
         continue;
       }
-      const orgId = orgMap.get(String(k.organization_wp_id ?? k.organization_name ?? '').trim()) || null;
+      const resolvedOrg = resolveOrg(String(k.organization_wp_id ?? k.organization_name ?? ''));
       db.prepare(
         `INSERT INTO kb_docs (id, title, organization_id, organization_name, category, problem_summary, resolution_steps, related_devices, cli_commands, tags_json, author_name, external_wp_id, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
-        newId('kb'), String(k.title ?? 'مستند فنی'), orgId, String(k.organization_name ?? 'عمومی'),
+        newId('kb'), title, resolvedOrg.id, resolvedOrg.name || 'عمومی',
         String(k.category ?? 'general'), String(k.problem_summary ?? ''), String(k.resolution_steps ?? ''),
         String(k.related_devices ?? ''), String(k.cli_commands ?? ''),
         JSON.stringify(Array.isArray(k.tags) ? k.tags : []),
@@ -1186,21 +1440,26 @@ export function importWpMigration(payload: WpMigrationPayload): MigrationResult 
       result.importedKbDocs++;
     }
 
-    // 6. Tasks
-    const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+    // 6. Tasks / Reminders
+    const tasks = getArrayField(payload, 'tasks', 'reminders', 'tech_tasks');
     for (const tk of tasks) {
       const wpId = getWpId(tk) || null;
-      if (wpId && db.prepare('SELECT 1 FROM tech_tasks WHERE external_wp_id = ?').get(wpId)) {
+      const title = String(tk.title ?? 'وظیفه کارشناس').trim();
+      if (
+        (wpId && db.prepare('SELECT 1 FROM tech_tasks WHERE external_wp_id = ?').get(wpId)) ||
+        (!wpId && title && db.prepare('SELECT 1 FROM tech_tasks WHERE title = ?').get(title))
+      ) {
         result.skippedTasks++;
         continue;
       }
+      const resolvedOrg = resolveOrg(String(tk.organization_wp_id ?? tk.organization_name ?? ''));
       db.prepare(
-        `INSERT INTO tech_tasks (id, title, description, priority, status, assigned_tech_name, organization_name, due_at, reminder_enabled, reminder_interval_hours, reminder_channel, external_wp_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO tech_tasks (id, title, description, priority, status, assigned_tech_name, organization_id, organization_name, due_at, reminder_enabled, reminder_interval_hours, reminder_channel, external_wp_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
-        newId('tsk'), String(tk.title ?? 'وظیفه کارشناس'), String(tk.description ?? ''),
-        String(tk.priority ?? 'P3'), String(tk.status ?? 'pending'),
-        String(tk.assigned_tech_name ?? ''), String(tk.organization_name ?? ''),
+        newId('tsk'), title, String(tk.description ?? ''),
+        normalizeWpPriority(tk.priority), String(tk.status ?? 'pending'),
+        String(tk.assigned_tech_name ?? ''), resolvedOrg.id, resolvedOrg.name,
         tk.due_at ? String(tk.due_at) : null, tk.reminder_enabled ? 1 : 0,
         Number(tk.reminder_interval_hours ?? 3), String(tk.reminder_channel ?? 'bale'),
         wpId, String(tk.created_at ?? nowIso), nowIso

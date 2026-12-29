@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   Bell,
   Building2,
@@ -45,6 +46,7 @@ interface Props {
   onRefreshUsers: () => void;
   onBrandingUpdated: (b: BrandingSettings) => void;
   onDataImported: () => void;
+  onFactoryResetComplete: (mode: 'operational' | 'full') => void;
 }
 
 export const AdminSettingsView: React.FC<Props> = ({
@@ -55,6 +57,7 @@ export const AdminSettingsView: React.FC<Props> = ({
   onRefreshUsers,
   onBrandingUpdated,
   onDataImported,
+  onFactoryResetComplete,
 }) => {
   const [tab, setTab] = useState<AdminTab>('orgs');
   const [notice, setNotice] = useState('');
@@ -102,6 +105,14 @@ export const AdminSettingsView: React.FC<Props> = ({
   const [migPayload, setMigPayload] = useState<Record<string, unknown> | null>(null);
   const [migPreview, setMigPreview] = useState<MigrationPreview | null>(null);
   const [migResult, setMigResult] = useState<MigrationResult | null>(null);
+
+  // Factory reset state
+  const [resetMode, setResetMode] = useState<'operational' | 'full'>('operational');
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetPhrase, setResetPhrase] = useState('');
+  const [resetSubmitting, setResetSubmitting] = useState(false);
+  const [resetModalError, setResetModalError] = useState('');
 
   useEffect(() => {
     setBrandDraft(branding);
@@ -312,12 +323,55 @@ export const AdminSettingsView: React.FC<Props> = ({
     }
   };
 
+  const handleConfirmFactoryReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetModalError('');
+    const phrase = resetPhrase.trim().replace(/\s+/g, ' ');
+    if (phrase !== 'خام کردن' && phrase.toUpperCase() !== 'RESET') {
+      setResetModalError('لطفاً عبارت «خام کردن» یا RESET را دقیقاً تایپ کنید.');
+      return;
+    }
+    if (!resetPassword) {
+      setResetModalError('وارد کردن رمز عبور مدیر کل الزامی است.');
+      return;
+    }
+    setResetSubmitting(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        mode: 'operational' | 'full';
+        backupFileName: string;
+        deletedUploadFiles: number;
+      }>('/api/admin/factory-reset', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: resetMode,
+          adminPassword: resetPassword,
+          confirmationText: phrase,
+        }),
+      });
+      setResetModalOpen(false);
+      setResetPassword('');
+      setResetPhrase('');
+      if (res.mode === 'operational') {
+        setNotice(
+          `سامانه با موفقیت خام شد (بکاپ خودکار قبل از بازنشانی: ${res.backupFileName} · ${res.deletedUploadFiles} فایل پیوست پاک شد).`
+        );
+      }
+      onFactoryResetComplete(res.mode);
+    } catch (err) {
+      setResetModalError(err instanceof Error ? err.message : 'خطا در اجرای خام‌سازی سامانه.');
+    } finally {
+      setResetSubmitting(false);
+    }
+  };
+
   const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
     { id: 'orgs', label: 'سازمان‌ها و SLA', icon: <Building2 className="h-4 w-4" /> },
     { id: 'users', label: 'مشتریان و کارشناسان', icon: <Users className="h-4 w-4" /> },
     { id: 'branding', label: 'ظاهر و برندینگ', icon: <Palette className="h-4 w-4" /> },
     { id: 'notifications', label: 'اعلان‌ها و چت آنلاین', icon: <Bell className="h-4 w-4" /> },
-    { id: 'deploy', label: 'استقرار اوبونتو و بکاپ', icon: <DatabaseBackup className="h-4 w-4" /> },
+    { id: 'deploy', label: 'استقرار، بکاپ و خام‌سازی', icon: <DatabaseBackup className="h-4 w-4" /> },
     { id: 'migration', label: 'مهاجرت از وردپرس', icon: <Archive className="h-4 w-4" /> },
   ];
 
@@ -688,37 +742,105 @@ export const AdminSettingsView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* TAB: UBUNTU DEPLOY & BACKUP */}
+      {/* TAB: UBUNTU DEPLOY, BACKUP & FACTORY RESET */}
       {tab === 'deploy' && (
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-          <div className="rounded-xl border border-slate-200/80 glass-surface p-6 space-y-4">
-            <h3 className="text-base font-bold text-slate-900">بسته آماده استقرار روی سرور اوبونتو (ZIP)</h3>
-            <p className="text-xs leading-6 text-slate-600">
-              شامل Dockerfile چندمرحله‌ای، docker-compose.yml (اپلیکیشن + Nginx + Certbot SSL)، تنظیمات Nginx با <code className="font-mono ltr-inline">proxy_buffering off</code> برای SSE، فایل <code className="font-mono ltr-inline">.env.example</code> و اسکریپت‌های <code className="font-mono ltr-inline">deploy.sh</code> و <code className="font-mono ltr-inline">backup.sh</code> مناسب Cron.
-            </p>
-            <button
-              type="button"
-              onClick={() => void downloadAuthenticatedFile('/api/admin/deploy-kit', 'dehkadeh-noc-ubuntu-deploy.zip')}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0c3d68]"
-            >
-              <Download className="h-4 w-4" />
-              دانلود بسته استقرار اوبونتو (.zip)
-            </button>
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+            <div className="rounded-xl border border-slate-200/80 glass-surface p-6 space-y-4">
+              <h3 className="text-base font-bold text-slate-900">بسته آماده استقرار روی سرور اوبونتو (ZIP)</h3>
+              <p className="text-xs leading-6 text-slate-600">
+                شامل Dockerfile چندمرحله‌ای، docker-compose.yml (اپلیکیشن + Nginx + Certbot SSL)، تنظیمات Nginx با <code className="font-mono ltr-inline">proxy_buffering off</code> برای SSE، فایل <code className="font-mono ltr-inline">.env.example</code> و اسکریپت‌های <code className="font-mono ltr-inline">deploy.sh</code> و <code className="font-mono ltr-inline">backup.sh</code> مناسب Cron.
+              </p>
+              <button
+                type="button"
+                onClick={() => void downloadAuthenticatedFile('/api/admin/deploy-kit', 'dehkadeh-noc-ubuntu-deploy.zip')}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0c3d68]"
+              >
+                <Download className="h-4 w-4" />
+                دانلود بسته استقرار اوبونتو (.zip)
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 glass-surface p-6 space-y-4">
+              <h3 className="text-base font-bold text-slate-900">بکاپ آنلاین دستی از SQLite و پیوست‌ها</h3>
+              <p className="text-xs leading-6 text-slate-600">
+                یک نسخه پایدار و ایمن (از طریق دستور <code className="font-mono ltr-inline">VACUUM INTO</code> در حالت WAL) از کل پایگاه داده به‌همراه پوشه پیوست‌های دیسک سرور در قالب فایل ZIP تولید و دانلود می‌شود.
+              </p>
+              <button
+                type="button"
+                onClick={() => void downloadAuthenticatedFile('/api/admin/backup', `noc-backup-${new Date().toISOString().slice(0, 10)}.zip`)}
+                className="inline-flex items-center gap-2 rounded-lg border border-[#0F4C81] bg-white px-4 py-2.5 text-xs font-semibold text-[#0F4C81] hover:bg-sky-50"
+              >
+                <DatabaseBackup className="h-4 w-4" />
+                دانلود بکاپ کامل دیتابیس و پیوست‌ها (.zip)
+              </button>
+            </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200/80 glass-surface p-6 space-y-4">
-            <h3 className="text-base font-bold text-slate-900">بکاپ آنلاین دستی از SQLite و پیوست‌ها</h3>
-            <p className="text-xs leading-6 text-slate-600">
-              یک نسخه پایدار و ایمن (از طریق دستور <code className="font-mono ltr-inline">VACUUM INTO</code> در حالت WAL) از کل پایگاه داده به‌همراه پوشه پیوست‌های دیسک سرور در قالب فایل ZIP تولید و دانلود می‌شود.
-            </p>
-            <button
-              type="button"
-              onClick={() => void downloadAuthenticatedFile('/api/admin/backup', `noc-backup-${new Date().toISOString().slice(0, 10)}.zip`)}
-              className="inline-flex items-center gap-2 rounded-lg border border-[#0F4C81] bg-white px-4 py-2.5 text-xs font-semibold text-[#0F4C81] hover:bg-sky-50"
-            >
-              <DatabaseBackup className="h-4 w-4" />
-              دانلود بکاپ کامل دیتابیس و پیوست‌ها (.zip)
-            </button>
+          {/* Danger Zone: Factory Reset */}
+          <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="rounded-lg bg-rose-100 p-2 text-rose-700">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-rose-950">خام کردن سامانه (بازنشانی کامل با تایید مدیر کل)</h3>
+                <p className="text-xs leading-6 text-rose-900/90">
+                  این عملیات داده‌های ثبت‌شده را پاک می‌کند و از آن پس داده‌های نمونه نیز دوباره ساخته نمی‌شوند. قبل از هرگونه حذف، یک فایل پشتیبان خودکار در مسیر بکاپ‌های سرور (<code className="font-mono ltr-inline">backups/pre-reset-*.sqlite</code>) ذخیره می‌شود.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <label className={`cursor-pointer rounded-xl border p-4 text-xs transition ${resetMode === 'operational' ? 'border-rose-500 bg-white shadow-sm' : 'border-rose-200 bg-white/60 hover:bg-white'}`}>
+                <div className="flex items-center gap-2 font-bold text-slate-900">
+                  <input
+                    type="radio"
+                    name="resetMode"
+                    checked={resetMode === 'operational'}
+                    onChange={() => setResetMode('operational')}
+                  />
+                  پاک‌سازی داده‌های عملیاتی (حفظ مدیر کل)
+                </div>
+                <p className="mt-1.5 leading-5 text-slate-600">
+                  تمام تیکت‌ها، پاسخ‌ها، پیوست‌ها، سازمان‌ها، کاربران غیرمدیر، دانشنامه، وظایف، چت‌ها و لاگ اعلان‌ها پاک می‌شوند؛ اما حساب مدیر کل فعلی و نشست شما فعال می‌ماند.
+                </p>
+              </label>
+
+              <label className={`cursor-pointer rounded-xl border p-4 text-xs transition ${resetMode === 'full' ? 'border-rose-600 bg-white shadow-sm' : 'border-rose-200 bg-white/60 hover:bg-white'}`}>
+                <div className="flex items-center gap-2 font-bold text-rose-900">
+                  <input
+                    type="radio"
+                    name="resetMode"
+                    checked={resetMode === 'full'}
+                    onChange={() => setResetMode('full')}
+                  />
+                  بازنشانی کارخانه‌ای کامل (بازگشت به راه‌اندازی اولیه)
+                </div>
+                <p className="mt-1.5 leading-5 text-slate-600">
+                  تمام اطلاعات، کاربران، نشست‌ها و تنظیمات پاک می‌شوند و سامانه به صفحه راه‌اندازی اولیه مدیر (First-Run Setup) بازمی‌گردد.
+                </p>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <span className="text-[11px] text-rose-800">
+                توصیه: پیش از خام کردن، یک نسخه بکاپ ZIP از بخش بالا دانلود کنید.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetModalError('');
+                  setResetPassword('');
+                  setResetPhrase('');
+                  setResetModalOpen(true);
+                }}
+                className="inline-flex items-center gap-2 rounded-lg bg-rose-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-rose-800"
+              >
+                <Trash2 className="h-4 w-4" />
+                {resetMode === 'full' ? 'شروع بازنشانی کارخانه‌ای کامل' : 'خام کردن داده‌های عملیاتی'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -763,6 +885,11 @@ export const AdminSettingsView: React.FC<Props> = ({
           {migPreview && (
             <div className="rounded-xl border border-slate-200/80 glass-surface p-6 space-y-4">
               <h4 className="text-sm font-bold text-slate-900">پیش‌نمایش رکوردهای شناسایی‌شده</h4>
+              {Boolean(migPreview.autoDetectedOrganizations && migPreview.autoDetectedOrganizations > 0) && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs leading-6 text-sky-900">
+                  <strong>{migPreview.autoDetectedOrganizations}</strong> سازمان به‌صورت خودکار از نام کاربران و تیکت‌ها (داخل پرانتز) استخراج شد. برای انتقال دانشنامه و وظایف از وردپرس، نسخه جدید اسکریپت <code className="font-mono ltr-inline">noc-wp-export.php</code> (نسخه ۲ با کشف خودکار جداول و پست‌تایپ‌ها) را از بخش بالا دریافت و اجرا کنید.
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
                 {[
                   { label: 'سازمان‌ها', d: migPreview.organizations },
@@ -798,6 +925,82 @@ export const AdminSettingsView: React.FC<Props> = ({
               {migResult.errors.length > 0 && <div className="text-rose-700 mt-1">خطاها: {migResult.errors.join(' | ')}</div>}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Factory Reset Confirmation Modal (in-app, no window.confirm) */}
+      {resetModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={(e) => void handleConfirmFactoryReset(e)}
+            className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="rounded-lg bg-rose-100 p-2 text-rose-700">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-rose-950">تایید نهایی خام کردن سامانه</h3>
+                <p className="mt-1 text-xs leading-5 text-slate-600">
+                  {resetMode === 'full'
+                    ? 'تمام داده‌ها، کاربران و تنظیمات پاک می‌شوند و به صفحه راه‌اندازی اولیه مدیر منتقل خواهید شد.'
+                    : 'تمام داده‌های عملیاتی پاک می‌شوند ولی حساب مدیر کل فعلی حفظ می‌گردد.'}
+                </p>
+              </div>
+            </div>
+
+            {resetModalError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                {resetModalError}
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                برای تایید، عبارت <strong className="text-rose-700">خام کردن</strong> (یا <code className="font-mono ltr-inline">RESET</code>) را بنویسید:
+              </label>
+              <input
+                type="text"
+                required
+                value={resetPhrase}
+                onChange={(e) => setResetPhrase(e.target.value)}
+                placeholder="خام کردن"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-rose-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                رمز عبور مدیر کل فعلی (جهت احراز هویت):
+              </label>
+              <input
+                type="password"
+                required
+                value={resetPassword}
+                onChange={(e) => setResetPassword(e.target.value)}
+                placeholder="رمز عبور مدیر کل"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-rose-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={resetSubmitting}
+                onClick={() => setResetModalOpen(false)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                انصراف
+              </button>
+              <button
+                type="submit"
+                disabled={resetSubmitting}
+                className="rounded-lg bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-60"
+              >
+                {resetSubmitting ? 'در حال اجرا...' : 'تایید و خام کردن سامانه'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

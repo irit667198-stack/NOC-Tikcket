@@ -323,10 +323,10 @@ export function streamManualBackupZip(res: Response): void {
 
 export const WP_EXPORTER_PHP_CONTENT = `<?php
 /**
- * Dehkadeh Web NOC - Standalone WordPress Migration Exporter
- * اسکریپت تک‌فایلی امن ویژه مدیر وردپرس جهت استخراج داده‌های تیکتینگ شبکه
+ * Dehkadeh Web NOC - Standalone WordPress Migration Exporter (Auto-Discovery v2)
+ * اسکریپت تک‌فایلی امن ویژه مدیر وردپرس جهت استخراج کامل داده‌های تیکتینگ شبکه
  * نحوه استفاده: این فایل را در روت وردپرس آپلود کنید، با اکانت Administrator وارد شوید،
- * فایل JSON خروجی را دانلود کرده و سپس بلافاصله این فایل را از سرور حذف کنید.
+ * پیش‌نمایش جداول/پست‌تایپ‌های کشف‌شده را بررسی کرده، فایل JSON را دانلود کنید و سپس بلافاصله این فایل را حذف کنید.
  */
 define('WP_USE_THEMES', false);
 require_once __DIR__ . '/wp-load.php';
@@ -335,19 +335,228 @@ if (!is_user_logged_in() || !current_user_can('manage_options')) {
     wp_die('دسترسی غیرمجاز: فقط مدیر کل وردپرس مجاز به اجرای این اسکریپت است.', 'Unauthorized', array('response' => 403));
 }
 
+global $wpdb;
+
+function noc_pick_first_meta($id, $type, $keys) {
+    foreach ($keys as $k) {
+        if ($type === 'user') {
+            $v = get_user_meta($id, $k, true);
+        } elseif ($type === 'term') {
+            $v = get_term_meta($id, $k, true);
+        } elseif ($type === 'comment') {
+            $v = get_comment_meta($id, $k, true);
+        } else {
+            $v = get_post_meta($id, $k, true);
+        }
+        if (is_string($v) && trim($v) !== '') {
+            return trim($v);
+        }
+        if (is_numeric($v)) {
+            return (string) $v;
+        }
+    }
+    return '';
+}
+
+function noc_normalize_priority($raw) {
+    $v = strtolower(trim((string) $raw));
+    if (in_array($v, array('p1', 'critical', 'urgent', 'emergency', 'blocker', 'بحرانی', 'فوری'), true)) {
+        return 'P1';
+    }
+    if (in_array($v, array('p2', 'high', 'major', 'important', 'بالا'), true)) {
+        return 'P2';
+    }
+    if (in_array($v, array('p4', 'low', 'minor', 'info', 'کم', 'پایین'), true)) {
+        return 'P4';
+    }
+    return 'P3';
+}
+
+function noc_is_junk_org($name) {
+    $n = trim((string) $name);
+    if ($n === '' || mb_strlen($n, 'UTF-8') < 2) {
+        return true;
+    }
+    $lower = strtolower($n);
+    if (in_array($lower, array('other', 'none', 'null', 'n/a', '-', '--', 'unknown', 'test'), true)) {
+        return true;
+    }
+    if (strpos($n, 'انتخاب نام سازمان') !== false || strpos($n, 'انتخاب سازمان') !== false) {
+        return true;
+    }
+    return false;
+}
+
+function noc_extract_org_from_name($display_name) {
+    $s = trim((string) $display_name);
+    if (preg_match('/\\(([^()]+)\\)\\s*$/u', $s, $m)) {
+        $org = trim($m[1]);
+        if (!noc_is_junk_org($org)) {
+            return $org;
+        }
+    }
+    return '';
+}
+
+function noc_is_staff_user($user_id) {
+    if (!$user_id) return false;
+    $u = get_userdata($user_id);
+    if (!$u) return false;
+    if (user_can($u, 'manage_options')) return 'admin';
+    $roles = (array) $u->roles;
+    foreach ($roles as $r) {
+        if (preg_match('/admin|editor|manager|tech|staff|agent|support|noc|engineer/i', $r)) {
+            return stripos($r, 'admin') !== false ? 'admin' : 'technician';
+        }
+    }
+    return false;
+}
+
+function noc_discover_schema() {
+    global $wpdb;
+    $post_types = get_post_types(array(), 'names');
+    $exclude_pt = array('post', 'page', 'attachment', 'revision', 'nav_menu_item', 'custom_css', 'customize_changeset', 'oembed_cache', 'user_request', 'wp_block', 'wp_template', 'wp_template_part', 'wp_global_styles', 'wp_navigation', 'wp_font_family', 'wp_font_face');
+    $custom_cpts = array();
+    foreach ($post_types as $pt) {
+        if (in_array($pt, $exclude_pt, true)) continue;
+        $counts = wp_count_posts($pt);
+        $total = 0;
+        if (is_object($counts)) {
+            foreach (get_object_vars($counts) as $cnt) {
+                $total += (int) $cnt;
+            }
+        }
+        $custom_cpts[$pt] = $total;
+    }
+
+    $taxes = get_taxonomies(array(), 'names');
+    $exclude_tx = array('category', 'post_tag', 'nav_menu', 'link_category', 'post_format', 'wp_theme', 'wp_template_part_area', 'wp_pattern_category');
+    $custom_taxes = array();
+    foreach ($taxes as $tx) {
+        if (in_array($tx, $exclude_tx, true)) continue;
+        $cnt = wp_count_terms(array('taxonomy' => $tx, 'hide_empty' => false));
+        $custom_taxes[$tx] = is_wp_error($cnt) ? 0 : (int) $cnt;
+    }
+
+    $all_tables = $wpdb->get_col('SHOW TABLES');
+    $std_suffixes = array('commentmeta', 'comments', 'links', 'options', 'postmeta', 'posts', 'term_relationships', 'term_taxonomy', 'termmeta', 'terms', 'usermeta', 'users');
+    $custom_tables = array();
+    if (is_array($all_tables)) {
+        foreach ($all_tables as $tbl) {
+            if (!preg_match('/^[A-Za-z0-9_]+$/', $tbl)) continue;
+            $is_std = false;
+            if (strpos($tbl, $wpdb->prefix) === 0) {
+                $suffix = substr($tbl, strlen($wpdb->prefix));
+                if (in_array($suffix, $std_suffixes, true)) {
+                    $is_std = true;
+                }
+            }
+            if (!$is_std) {
+                $row_cnt = (int) $wpdb->get_var("SELECT COUNT(*) FROM \`$tbl\`");
+                $custom_tables[$tbl] = $row_cnt;
+            }
+        }
+    }
+
+    $sample_meta_keys = $wpdb->get_col("SELECT DISTINCT meta_key FROM {$wpdb->usermeta} WHERE meta_key NOT LIKE 'wp_%' AND meta_key NOT LIKE 'closedpostboxes%' AND meta_key NOT LIKE 'metaboxhidden%' LIMIT 80");
+
+    $org_taxes = array();
+    $org_cpts = array();
+    $kb_cpts = array();
+    $task_cpts = array();
+    $ticket_cpts = array();
+
+    foreach (array_keys($custom_taxes) as $tx) {
+        if (preg_match('/org|company|client|customer|corp|sazman|firm|dept|branch/i', $tx)) {
+            $org_taxes[] = $tx;
+        }
+    }
+    foreach (array_keys($custom_cpts) as $pt) {
+        if (preg_match('/ticket|support/i', $pt)) {
+            $ticket_cpts[] = $pt;
+        } elseif (preg_match('/org|company|client|corp|sazman/i', $pt)) {
+            $org_cpts[] = $pt;
+        } elseif (preg_match('/kb|knowledge|doc|wiki|guide|faq|article|runbook|solution|danesh/i', $pt)) {
+            $kb_cpts[] = $pt;
+        } elseif (preg_match('/task|todo|reminder|follow|schedule|checklist|vazif|yadav/i', $pt)) {
+            $task_cpts[] = $pt;
+        }
+    }
+
+    // Ensure known legacy CPT names are always included if registered
+    foreach (array('network_ticket', 'netsupport_ticket') as $lt) {
+        if (post_type_exists($lt) && !in_array($lt, $ticket_cpts, true)) $ticket_cpts[] = $lt;
+    }
+    foreach (array('noc_kb', 'network_kb') as $lk) {
+        if (post_type_exists($lk) && !in_array($lk, $kb_cpts, true)) $kb_cpts[] = $lk;
+    }
+    foreach (array('noc_task') as $ltk) {
+        if (post_type_exists($ltk) && !in_array($ltk, $task_cpts, true)) $task_cpts[] = $ltk;
+    }
+    if (taxonomy_exists('noc_organization') && !in_array('noc_organization', $org_taxes, true)) {
+        $org_taxes[] = 'noc_organization';
+    }
+
+    return array(
+        'custom_cpts' => $custom_cpts,
+        'custom_taxonomies' => $custom_taxes,
+        'custom_tables' => $custom_tables,
+        'sample_user_meta_keys' => is_array($sample_meta_keys) ? array_values($sample_meta_keys) : array(),
+        'matched' => array(
+            'org_taxonomies' => $org_taxes,
+            'org_cpts' => $org_cpts,
+            'kb_cpts' => $kb_cpts,
+            'task_cpts' => $task_cpts,
+            'ticket_cpts' => $ticket_cpts,
+        ),
+    );
+}
+
+$schema = noc_discover_schema();
+
 if (!isset($_GET['download'])) {
     header('Content-Type: text/html; charset=utf-8');
-    echo '<!doctype html><html dir="rtl" lang="fa"><head><meta charset="utf-8"><title>خروجی مهاجرت وردپرس به NOC دهکده وب</title>';
-    echo '<style>body{font-family:Tahoma,sans-serif;background:#f4f7fa;padding:40px;color:#0f172a}.card{max-width:600px;margin:auto;background:#fff;padding:28px;border-radius:12px;border:1px solid #e2e8f0}a.btn{display:inline-block;background:#0f4c81;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:bold}</style></head>';
-    echo '<body><div class="card"><h2>استخراج کامل داده‌های تیکتینگ شبکه</h2><p>این ابزار اطلاعات سازمان‌ها، کاربران (با متاهای شرکت، موبایل، سطح SLA، تخصص و آیدی بله)، تیکت‌های <code>network_ticket</code> / <code>netsupport_ticket</code>، پاسخ‌ها، مستندات و وظایف را به فرمت JSON صادر می‌کند.</p>';
-    echo '<p><a class="btn" href="?download=1">دانلود فایل JSON مهاجرت</a></p>';
-    echo '<p style="color:#b91c1c;font-size:12px">هشدار امنیتی: پس از دانلود، حتماً این فایل PHP را از هاست خود حذف کنید.</p></div></body></html>';
+    echo '<!doctype html><html dir="rtl" lang="fa"><head><meta charset="utf-8"><title>خروجی مهاجرت وردپرس به NOC دهکده وب (نسخه ۲)</title>';
+    echo '<style>body{font-family:Tahoma,sans-serif;background:#f4f7fa;padding:32px;color:#0f172a}.card{max-width:860px;margin:auto;background:#fff;padding:28px;border-radius:12px;border:1px solid #e2e8f0}a.btn{display:inline-block;background:#0f4c81;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:bold;margin:10px 0}table{width:100%;border-collapse:collapse;font-size:12px;margin:12px 0}th,td{border:1px solid #e2e8f0;padding:6px 10px;text-align:right}th{background:#f8fafc}code{direction:ltr;display:inline-block;background:#f1f5f9;padding:1px 5px;border-radius:4px}</style></head>';
+    echo '<body><div class="card"><h2>استخراج هوشمند و خودکار داده‌های تیکتینگ شبکه (نسخه ۲)</h2>';
+    echo '<p>این اسکریپت به‌صورت خودکار تمام Custom Post Typeها، Taxonomyها، جداول سفارشی دیتابیس و متاهای کاربران را شناسایی کرده و سازمان‌ها، کاربران، تیکت‌ها، پاسخ‌ها، دانشنامه و وظایف را صادر می‌کند.</p>';
+    echo '<p><a class="btn" href="?download=1">دانلود فایل JSON کامل مهاجرت</a></p>';
+    echo '<p style="color:#b91c1c;font-size:12px"><strong>هشدار امنیتی:</strong> پس از دانلود فایل JSON، حتماً این فایل PHP را بلافاصله از روی هاست خود حذف کنید.</p>';
+
+    echo '<h3>پست‌تایپ‌های سفارشی شناسایی‌شده (CPTs)</h3><table><tr><th>نام</th><th>تعداد رکورد</th></tr>';
+    foreach ($schema['custom_cpts'] as $k => $v) {
+        echo '<tr><td><code>' . esc_html($k) . '</code></td><td>' . (int) $v . '</td></tr>';
+    }
+    if (empty($schema['custom_cpts'])) echo '<tr><td colspan="2">موردی یافت نشد</td></tr>';
+    echo '</table>';
+
+    echo '<h3>تاکسونومی‌های سفارشی (Taxonomies)</h3><table><tr><th>نام</th><th>تعداد</th></tr>';
+    foreach ($schema['custom_taxonomies'] as $k => $v) {
+        echo '<tr><td><code>' . esc_html($k) . '</code></td><td>' . (int) $v . '</td></tr>';
+    }
+    if (empty($schema['custom_taxonomies'])) echo '<tr><td colspan="2">موردی یافت نشد</td></tr>';
+    echo '</table>';
+
+    echo '<h3>جداول سفارشی دیتابیس (Custom Tables)</h3><table><tr><th>نام جدول</th><th>تعداد ردیف</th></tr>';
+    foreach ($schema['custom_tables'] as $k => $v) {
+        echo '<tr><td><code>' . esc_html($k) . '</code></td><td>' . (int) $v . '</td></tr>';
+    }
+    if (empty($schema['custom_tables'])) echo '<tr><td colspan="2">جدول سفارشی یافت نشد</td></tr>';
+    echo '</table>';
+
+    echo '<h3>کلیدهای متای کاربران (نمونه)</h3><p style="font-size:12px;line-height:2">';
+    foreach ($schema['sample_user_meta_keys'] as $mk) {
+        echo '<code>' . esc_html($mk) . '</code> ';
+    }
+    echo '</p></div></body></html>';
     exit;
 }
 
 $export = array(
     'exported_at' => gmdate('c'),
     'source' => home_url(),
+    'exporter_version' => '2.0-autodiscover',
+    'schema_info' => $schema,
     'organizations' => array(),
     'users' => array(),
     'tickets' => array(),
@@ -364,74 +573,155 @@ $export = array(
     ),
 );
 
-// 1. Organizations (taxonomy or CPT)
-$org_terms = get_terms(array('taxonomy' => 'noc_organization', 'hide_empty' => false));
-if (!is_wp_error($org_terms)) {
-    foreach ($org_terms as $term) {
-        $export['organizations'][] = array(
-            'wp_id' => 'term_' . $term->term_id,
-            'name' => $term->name,
-            'code' => strtoupper(substr($term->slug, 0, 8)),
-            'sla_tier' => get_term_meta($term->term_id, 'sla_tier', true) ?: 'silver',
-            'phone' => get_term_meta($term->term_id, 'phone', true) ?: '',
+$seen_orgs = array();
+$add_org = function($wp_id, $name, $code = '', $sla_tier = 'silver', $phone = '', $contact = '') use (&$export, &$seen_orgs) {
+    $clean = trim((string) $name);
+    if (noc_is_junk_org($clean)) return;
+    $key = mb_strtolower($clean, 'UTF-8');
+    if (isset($seen_orgs[$key])) return;
+    $seen_orgs[$key] = true;
+    $export['organizations'][] = array(
+        'wp_id' => $wp_id,
+        'name' => $clean,
+        'code' => $code ?: strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '', $clean), 0, 8)),
+        'sla_tier' => in_array($sla_tier, array('platinum', 'gold', 'silver', 'bronze'), true) ? $sla_tier : 'silver',
+        'phone' => $phone,
+        'contact_person' => $contact,
+    );
+};
+
+// Helper to map a row from a custom MySQL table flexibly
+$pick_col = function($row, $candidates) {
+    foreach ($candidates as $c) {
+        if (isset($row[$c]) && trim((string) $row[$c]) !== '') {
+            return trim((string) $row[$c]);
+        }
+    }
+    return '';
+};
+
+// 1. Organizations (auto-discovered taxonomies + CPTs + custom tables)
+foreach ($schema['matched']['org_taxonomies'] as $tx) {
+    $org_terms = get_terms(array('taxonomy' => $tx, 'hide_empty' => false));
+    if (!is_wp_error($org_terms)) {
+        foreach ($org_terms as $term) {
+            $add_org(
+                'term_' . $tx . '_' . $term->term_id,
+                $term->name,
+                strtoupper(substr($term->slug, 0, 8)),
+                noc_pick_first_meta($term->term_id, 'term', array('sla_tier', 'sla', '_sla_tier')) ?: 'silver',
+                noc_pick_first_meta($term->term_id, 'term', array('phone', 'tel', 'mobile', '_phone')),
+                noc_pick_first_meta($term->term_id, 'term', array('contact_person', 'contact', 'manager'))
+            );
+        }
+    }
+}
+foreach ($schema['matched']['org_cpts'] as $pt) {
+    $posts = get_posts(array('post_type' => $pt, 'post_status' => 'any', 'numberposts' => -1));
+    foreach ($posts as $p) {
+        $add_org(
+            'wp_org_' . $p->ID,
+            $p->post_title,
+            noc_pick_first_meta($p->ID, 'post', array('code', '_code', '_org_code')),
+            noc_pick_first_meta($p->ID, 'post', array('sla_tier', '_sla_tier', 'sla')) ?: 'silver',
+            noc_pick_first_meta($p->ID, 'post', array('phone', '_phone', 'mobile', 'tel')),
+            noc_pick_first_meta($p->ID, 'post', array('contact_person', '_contact_person', 'manager'))
         );
     }
 }
 
-// 2. Users with NOC meta
+// 2. Users with broad NOC meta key discovery
 $wp_users = get_users(array('number' => 5000));
 foreach ($wp_users as $u) {
-    $roles = (array) $u->roles;
-    $mapped_role = (in_array('noc_technician', $roles) || in_array('editor', $roles)) ? 'technician' : 'customer';
-    $company = get_user_meta($u->ID, 'company_name', true) ?: get_user_meta($u->ID, 'organization', true);
+    $staff_role = noc_is_staff_user($u->ID);
+    $mapped_role = $staff_role === 'admin' ? 'admin' : ($staff_role === 'technician' ? 'technician' : 'customer');
+    $company = noc_pick_first_meta($u->ID, 'user', array(
+        'company_name', 'organization', 'organization_name', 'org_name', 'user_company',
+        'noc_org', 'netsupport_org', 'billing_company', 'company', 'sazman', 'client_company',
+    ));
+    if (noc_is_junk_org($company)) {
+        $company = noc_extract_org_from_name($u->display_name);
+    }
+    if (!noc_is_junk_org($company)) {
+        $add_org('u_org_' . md5($company), $company);
+    }
+    $mobile = noc_pick_first_meta($u->ID, 'user', array(
+        'mobile', 'phone', 'user_phone', 'billing_phone', 'cellphone', 'tel',
+        'noc_mobile', 'netsupport_mobile', '_mobile', '_phone', 'digits_phone', 'phone_number',
+    ));
     $export['users'][] = array(
         'wp_id' => 'wp_u_' . $u->ID,
         'full_name' => $u->display_name,
         'email' => $u->user_email,
-        'mobile' => get_user_meta($u->ID, 'mobile', true) ?: get_user_meta($u->ID, 'billing_phone', true),
+        'mobile' => $mobile,
         'role' => $mapped_role,
         'organization_name' => $company,
-        'specialty' => get_user_meta($u->ID, 'specialty', true) ?: '',
-        'bale_chat_id' => get_user_meta($u->ID, 'bale_chat_id', true) ?: '',
-        'telegram_chat_id' => get_user_meta($u->ID, 'telegram_chat_id', true) ?: '',
+        'specialty' => noc_pick_first_meta($u->ID, 'user', array('specialty', 'noc_specialty', 'department', 'skills')),
+        'bale_chat_id' => noc_pick_first_meta($u->ID, 'user', array('bale_chat_id', '_bale_chat_id', 'bale_id')),
+        'telegram_chat_id' => noc_pick_first_meta($u->ID, 'user', array('telegram_chat_id', '_telegram_chat_id', 'telegram_id')),
         'created_at' => gmdate('c', strtotime($u->user_registered)),
     );
 }
 
-// 3. Tickets (network_ticket / netsupport_ticket)
+// 3. Tickets (auto-discovered CPTs + legacy names)
+$ticket_cpts = !empty($schema['matched']['ticket_cpts']) ? $schema['matched']['ticket_cpts'] : array('network_ticket', 'netsupport_ticket');
 $ticket_posts = get_posts(array(
-    'post_type' => array('network_ticket', 'netsupport_ticket'),
+    'post_type' => $ticket_cpts,
     'post_status' => 'any',
     'numberposts' => -1,
 ));
 foreach ($ticket_posts as $p) {
     $tid = 'wp_t_' . $p->ID;
+    $author_name = get_the_author_meta('display_name', $p->post_author);
+    $org_name = noc_pick_first_meta($p->ID, 'post', array('_organization_name', 'organization_name', '_company_name', 'company_name', '_org_name', 'org_name'));
+    if (noc_is_junk_org($org_name)) {
+        $org_name = noc_extract_org_from_name($author_name);
+    }
+    if (!noc_is_junk_org($org_name)) {
+        $add_org('t_org_' . md5($org_name), $org_name);
+    }
+    $raw_priority = noc_pick_first_meta($p->ID, 'post', array('_ticket_priority', 'ticket_priority', '_priority', 'priority'));
     $export['tickets'][] = array(
         'wp_id' => $tid,
-        'code' => get_post_meta($p->ID, '_ticket_code', true) ?: 'WP-' . $p->ID,
+        'code' => noc_pick_first_meta($p->ID, 'post', array('_ticket_code', 'ticket_code', '_code')) ?: 'WP-' . $p->ID,
         'title' => $p->post_title,
         'description' => wp_strip_all_tags($p->post_content),
-        'category' => get_post_meta($p->ID, '_ticket_category', true) ?: 'cisco_routing_switching',
-        'priority' => get_post_meta($p->ID, '_ticket_priority', true) ?: 'P3',
-        'status' => get_post_meta($p->ID, '_ticket_status', true) ?: 'new',
-        'organization_name' => get_post_meta($p->ID, '_organization_name', true) ?: '',
+        'category' => noc_pick_first_meta($p->ID, 'post', array('_ticket_category', 'ticket_category', '_category')) ?: 'cisco_routing_switching',
+        'priority' => noc_normalize_priority($raw_priority),
+        'status' => noc_pick_first_meta($p->ID, 'post', array('_ticket_status', 'ticket_status', '_status')) ?: 'new',
+        'organization_name' => $org_name,
         'customer_wp_id' => 'wp_u_' . $p->post_author,
-        'customer_name' => get_the_author_meta('display_name', $p->post_author),
-        'customer_mobile' => get_post_meta($p->ID, '_customer_mobile', true) ?: '',
-        'device_name' => get_post_meta($p->ID, '_device_name', true) ?: '',
-        'device_ip' => get_post_meta($p->ID, '_device_ip', true) ?: '',
-        'root_cause_summary' => get_post_meta($p->ID, '_root_cause', true) ?: '',
-        'cli_solution' => get_post_meta($p->ID, '_cli_solution', true) ?: '',
+        'customer_name' => $author_name,
+        'customer_mobile' => noc_pick_first_meta($p->ID, 'post', array('_customer_mobile', 'customer_mobile', '_mobile', 'mobile')),
+        'device_name' => noc_pick_first_meta($p->ID, 'post', array('_device_name', 'device_name', '_device')),
+        'device_ip' => noc_pick_first_meta($p->ID, 'post', array('_device_ip', 'device_ip', '_ip')),
+        'root_cause_summary' => noc_pick_first_meta($p->ID, 'post', array('_root_cause', 'root_cause', '_root_cause_summary')),
+        'cli_solution' => noc_pick_first_meta($p->ID, 'post', array('_cli_solution', 'cli_solution', '_solution')),
         'created_at' => gmdate('c', strtotime($p->post_date_gmt ?: $p->post_date)),
     );
 
     $comments = get_comments(array('post_id' => $p->ID, 'status' => 'all', 'order' => 'ASC'));
     foreach ($comments as $c) {
+        $role = 'customer';
+        $is_staff_meta = get_comment_meta($c->comment_ID, '_is_staff', true);
+        $comment_author_trim = trim((string) $c->comment_author);
+        if (strpos($comment_author_trim, 'سیستم هوشمند NOC') !== false || strpos($comment_author_trim, 'NOC System') !== false) {
+            $role = 'system';
+        } elseif ($is_staff_meta) {
+            $role = 'technician';
+        } elseif ($c->user_id) {
+            $detected = noc_is_staff_user((int) $c->user_id);
+            if ($detected) {
+                $role = $detected;
+            }
+        } elseif (strtolower($comment_author_trim) === 'admin') {
+            $role = 'admin';
+        }
         $export['replies'][] = array(
             'wp_id' => 'wp_c_' . $c->comment_ID,
             'ticket_wp_id' => $tid,
             'sender_name' => $c->comment_author,
-            'sender_role' => get_comment_meta($c->comment_ID, '_is_staff', true) ? 'technician' : 'customer',
+            'sender_role' => $role,
             'body' => wp_strip_all_tags($c->comment_content),
             'is_internal' => (bool) get_comment_meta($c->comment_ID, '_is_internal', true),
             'created_at' => gmdate('c', strtotime($c->comment_date_gmt ?: $c->comment_date)),
@@ -439,30 +729,94 @@ foreach ($ticket_posts as $p) {
     }
 }
 
-// 4. KB Docs & Tasks if CPT exists
-$kb_posts = get_posts(array('post_type' => array('noc_kb', 'network_kb'), 'numberposts' => -1));
-foreach ($kb_posts as $k) {
-    $export['kb_docs'][] = array(
-        'wp_id' => 'wp_kb_' . $k->ID,
-        'title' => $k->post_title,
-        'organization_name' => get_post_meta($k->ID, '_organization_name', true) ?: 'عمومی',
-        'problem_summary' => wp_strip_all_tags($k->post_excerpt ?: $k->post_content),
-        'resolution_steps' => wp_strip_all_tags($k->post_content),
-        'cli_commands' => get_post_meta($k->ID, '_cli_commands', true) ?: '',
-        'created_at' => gmdate('c', strtotime($k->post_date_gmt ?: $k->post_date)),
-    );
+// 4. KB Docs (auto-discovered CPTs)
+if (!empty($schema['matched']['kb_cpts'])) {
+    $kb_posts = get_posts(array('post_type' => $schema['matched']['kb_cpts'], 'post_status' => 'any', 'numberposts' => -1));
+    foreach ($kb_posts as $k) {
+        $org_kb = noc_pick_first_meta($k->ID, 'post', array('_organization_name', 'organization_name', '_company_name', 'company_name', '_org'));
+        $export['kb_docs'][] = array(
+            'wp_id' => 'wp_kb_' . $k->ID,
+            'title' => $k->post_title,
+            'organization_name' => noc_is_junk_org($org_kb) ? 'عمومی' : $org_kb,
+            'device_model' => noc_pick_first_meta($k->ID, 'post', array('_device_model', 'device_model', '_device')),
+            'problem_summary' => wp_strip_all_tags($k->post_excerpt ?: $k->post_content),
+            'resolution_steps' => wp_strip_all_tags($k->post_content),
+            'cli_commands' => noc_pick_first_meta($k->ID, 'post', array('_cli_commands', 'cli_commands', '_cli')),
+            'created_at' => gmdate('c', strtotime($k->post_date_gmt ?: $k->post_date)),
+        );
+    }
 }
 
-$task_posts = get_posts(array('post_type' => 'noc_task', 'numberposts' => -1));
-foreach ($task_posts as $tk) {
-    $export['tasks'][] = array(
-        'wp_id' => 'wp_tsk_' . $tk->ID,
-        'title' => $tk->post_title,
-        'description' => wp_strip_all_tags($tk->post_content),
-        'priority' => get_post_meta($tk->ID, '_priority', true) ?: 'P3',
-        'status' => get_post_meta($tk->ID, '_status', true) ?: 'pending',
-        'created_at' => gmdate('c', strtotime($tk->post_date_gmt ?: $tk->post_date)),
-    );
+// 5. Tasks / Reminders (auto-discovered CPTs)
+if (!empty($schema['matched']['task_cpts'])) {
+    $task_posts = get_posts(array('post_type' => $schema['matched']['task_cpts'], 'post_status' => 'any', 'numberposts' => -1));
+    foreach ($task_posts as $tk) {
+        $raw_pr = noc_pick_first_meta($tk->ID, 'post', array('_priority', 'priority', '_task_priority'));
+        $export['tasks'][] = array(
+            'wp_id' => 'wp_tsk_' . $tk->ID,
+            'title' => $tk->post_title,
+            'description' => wp_strip_all_tags($tk->post_content),
+            'organization_name' => noc_pick_first_meta($tk->ID, 'post', array('_organization_name', 'organization_name', '_org_name')),
+            'priority' => noc_normalize_priority($raw_pr),
+            'status' => noc_pick_first_meta($tk->ID, 'post', array('_status', 'status', '_task_status')) ?: 'pending',
+            'due_at' => noc_pick_first_meta($tk->ID, 'post', array('_due_at', 'due_at', '_due_date', 'due_date', '_remind_at')),
+            'created_at' => gmdate('c', strtotime($tk->post_date_gmt ?: $tk->post_date)),
+        );
+    }
+}
+
+// 6. Scan custom MySQL tables for orgs / KB docs / tasks
+foreach ($schema['custom_tables'] as $tbl => $cnt) {
+    if ($cnt <= 0 || $cnt > 5000) continue;
+    $lower_tbl = strtolower($tbl);
+    $rows = $wpdb->get_results("SELECT * FROM \`$tbl\` LIMIT 2000", ARRAY_A);
+    if (!is_array($rows) || empty($rows)) continue;
+
+    if (preg_match('/org|company|client|sazman|customer_org|corp/i', $lower_tbl)) {
+        foreach ($rows as $r) {
+            $name = $pick_col($r, array('name', 'title', 'org_name', 'organization_name', 'company_name', 'company'));
+            if ($name === '') continue;
+            $add_org(
+                'tbl_' . $tbl . '_' . ($r['id'] ?? md5($name)),
+                $name,
+                $pick_col($r, array('code', 'slug', 'short_code')),
+                $pick_col($r, array('sla_tier', 'sla', 'tier')) ?: 'silver',
+                $pick_col($r, array('phone', 'tel', 'mobile')),
+                $pick_col($r, array('contact_person', 'contact', 'manager', 'owner'))
+            );
+        }
+    } elseif (preg_match('/kb|knowledge|doc|wiki|guide|faq|article|runbook|danesh/i', $lower_tbl)) {
+        foreach ($rows as $r) {
+            $title = $pick_col($r, array('title', 'name', 'subject', 'question'));
+            if ($title === '') continue;
+            $body = $pick_col($r, array('resolution_steps', 'content', 'description', 'body', 'solution', 'answer'));
+            $export['kb_docs'][] = array(
+                'wp_id' => 'tbl_' . $tbl . '_' . ($r['id'] ?? md5($title)),
+                'title' => $title,
+                'organization_name' => $pick_col($r, array('organization_name', 'org_name', 'company', 'company_name')) ?: 'عمومی',
+                'device_model' => $pick_col($r, array('device_model', 'device', 'model')),
+                'problem_summary' => wp_strip_all_tags($pick_col($r, array('problem_summary', 'summary', 'excerpt')) ?: $body),
+                'resolution_steps' => wp_strip_all_tags($body),
+                'cli_commands' => $pick_col($r, array('cli_commands', 'cli', 'commands', 'code')),
+                'created_at' => $pick_col($r, array('created_at', 'date', 'post_date')) ?: gmdate('c'),
+            );
+        }
+    } elseif (preg_match('/task|todo|reminder|follow|schedule|checklist|vazif|yadav/i', $lower_tbl)) {
+        foreach ($rows as $r) {
+            $title = $pick_col($r, array('title', 'name', 'subject', 'task'));
+            if ($title === '') continue;
+            $export['tasks'][] = array(
+                'wp_id' => 'tbl_' . $tbl . '_' . ($r['id'] ?? md5($title)),
+                'title' => $title,
+                'description' => wp_strip_all_tags($pick_col($r, array('description', 'content', 'body', 'note', 'notes'))),
+                'organization_name' => $pick_col($r, array('organization_name', 'org_name', 'company', 'company_name')),
+                'priority' => noc_normalize_priority($pick_col($r, array('priority', 'urgency'))),
+                'status' => $pick_col($r, array('status', 'state')) ?: 'pending',
+                'due_at' => $pick_col($r, array('due_at', 'due_date', 'remind_at', 'reminder_at', 'deadline')),
+                'created_at' => $pick_col($r, array('created_at', 'date')) ?: gmdate('c'),
+            );
+        }
+    }
 }
 
 $filename = 'dehkadeh-noc-wp-export-' . gmdate('Y-m-d') . '.json';

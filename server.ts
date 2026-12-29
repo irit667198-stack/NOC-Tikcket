@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import {
   db,
+  factoryResetSystem,
   getBrandingSettings,
   getPublicNotificationSettings,
   getRawNotificationConfig,
@@ -1460,6 +1461,58 @@ app.get('/api/admin/deploy-kit', requireRole('admin'), (_req, res) => {
 
 app.get('/api/admin/backup', requireRole('admin'), (_req, res) => {
   streamManualBackupZip(res);
+});
+
+app.post('/api/admin/factory-reset', requireRole('admin'), (req: AuthedRequest, res: Response) => {
+  const mode = req.body?.mode === 'full' ? 'full' : req.body?.mode === 'operational' ? 'operational' : null;
+  const adminPassword = String(req.body?.adminPassword || '');
+  const confirmationText = String(req.body?.confirmationText || '').trim();
+
+  if (!mode) {
+    res.status(400).json({ error: 'نوع خام‌سازی سامانه نامعتبر است.' });
+    return;
+  }
+
+  const normalizedConfirm = confirmationText.replace(/\s+/g, ' ');
+  if (normalizedConfirm !== 'خام کردن' && normalizedConfirm.toUpperCase() !== 'RESET') {
+    res.status(400).json({ error: 'برای تایید نهایی باید عبارت «خام کردن» یا RESET را دقیقاً وارد کنید.' });
+    return;
+  }
+
+  if (!adminPassword) {
+    res.status(400).json({ error: 'وارد کردن رمز عبور مدیر کل الزامی است.' });
+    return;
+  }
+
+  const adminRow = db
+    .prepare('SELECT id, password_hash FROM users WHERE id = ? AND role = ?')
+    .get(req.user!.id, 'admin') as { id: string; password_hash: string } | undefined;
+
+  if (!adminRow) {
+    res.status(403).json({ error: 'حساب مدیر کل معتبر نیست.' });
+    return;
+  }
+
+  const passwordValid = verifyPassword(adminPassword, adminRow.password_hash) || verifyEnvPasscode(adminPassword);
+  if (!passwordValid) {
+    res.status(403).json({ error: 'رمز عبور مدیر کل اشتباه است.' });
+    return;
+  }
+
+  try {
+    const result = factoryResetSystem(mode, req.user!.id);
+    broadcastToStaff('system:reset', { mode, backupFileName: result.backupFileName });
+    res.json({
+      ok: true,
+      mode,
+      backupFileName: result.backupFileName,
+      deletedUploadFiles: result.deletedUploadFiles,
+      redirectToSetup: mode === 'full',
+    });
+  } catch (err) {
+    console.error('Factory reset error:', err);
+    res.status(500).json({ error: 'خطا در اجرای خام‌سازی سامانه.' });
+  }
 });
 
 // === WORDPRESS MIGRATION WIZARD ===

@@ -340,6 +340,23 @@ export default function App() {
               void loadTasks();
               void loadBootstrap();
             }}
+            onFactoryResetComplete={(mode) => {
+              if (mode === 'full') {
+                setAuthToken(null);
+                setUser(null);
+                setActiveView('tickets');
+                setSelectedTicketId(null);
+                void loadBootstrap();
+              } else {
+                setSelectedTicketId(null);
+                void loadOrganizations();
+                void loadUsers();
+                void loadTickets();
+                void loadKbDocs();
+                void loadTasks();
+                void loadBootstrap();
+              }
+            }}
           />
         )}
       </Layout>

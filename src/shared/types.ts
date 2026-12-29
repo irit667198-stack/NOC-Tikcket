@@ -294,6 +294,7 @@ export interface SlaReportData {
 
 export interface MigrationPreview {
   organizations: { total: number; newCount: number; duplicateCount: number };
+  autoDetectedOrganizations?: number;
   users: { total: number; newCount: number; duplicateCount: number };
   tickets: { total: number; newCount: number; duplicateCount: number };
   replies: { total: number; newCount: number; duplicateCount: number };
