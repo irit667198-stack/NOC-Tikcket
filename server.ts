@@ -1450,7 +1450,35 @@ app.post('/api/notifications/test', requireRole('admin'), async (req, res) => {
   const message = String(req.body?.message || 'پیام تست سامانه پشتیبانی شبکه دهکده مجازی وب (NOC).');
 
   if (channel === 'sms') {
-    const r = await sendMelipayamakSms({ to: recipient, text: message, eventType: 'manual_test', forceAttempt: true });
+    const cfg = getRawNotificationConfig();
+    const patternType = String(req.body?.patternType || (cfg.melipayamakUsePattern ? 'ticket' : 'plain'));
+    let bodyId: string | undefined;
+    let patternArgs: string[] | undefined;
+
+    if (cfg.melipayamakUsePattern && patternType !== 'plain') {
+      if (patternType === 'ticket' && cfg.melipayamakBodyIdTicket) {
+        bodyId = cfg.melipayamakBodyIdTicket;
+        patternArgs = ['کاربر تست', 'NOC-1001'];
+      } else if (patternType === 'reply' && cfg.melipayamakBodyIdReply) {
+        bodyId = cfg.melipayamakBodyIdReply;
+        patternArgs = ['کاربر تست', 'NOC-1001'];
+      } else if (patternType === 'alert' && cfg.melipayamakBodyIdAlert) {
+        bodyId = cfg.melipayamakBodyIdAlert;
+        patternArgs = ['مشتری تست', 'NOC-1001'];
+      } else if (patternType === 'task' && cfg.melipayamakBodyIdTask) {
+        bodyId = cfg.melipayamakBodyIdTask;
+        patternArgs = ['کارشناس تست', 'یادآوری تستی', 'بررسی وضعیت لینک شبکه'];
+      }
+    }
+
+    const r = await sendMelipayamakSms({
+      to: recipient,
+      text: message,
+      bodyId,
+      patternArgs,
+      eventType: bodyId ? `manual_test_pattern_${patternType}` : 'manual_test',
+      forceAttempt: true,
+    });
     res.json(r);
     return;
   }

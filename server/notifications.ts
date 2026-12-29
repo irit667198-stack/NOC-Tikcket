@@ -95,16 +95,44 @@ export async function sendMelipayamakSms(opts: {
       signal: AbortSignal.timeout(10_000),
     });
     const rawText = await resp.text();
-    const ok = resp.ok && !rawText.includes('RetStatus":0');
+    let parsed: { Value?: string | number; RetStatus?: number; StrRetStatus?: string } | null = null;
+    try {
+      parsed = JSON.parse(rawText) as { Value?: string | number; RetStatus?: number; StrRetStatus?: string };
+    } catch {
+      parsed = null;
+    }
+
+    const valStr = parsed?.Value !== undefined ? String(parsed.Value).trim() : '';
+    const retStatus = parsed?.RetStatus;
+    const ok = resp.ok && (parsed ? retStatus === 1 && !valStr.startsWith('-') : !rawText.includes('RetStatus":0'));
+
+    let friendlyError = '';
+    if (!ok) {
+      if (valStr === '-110' || retStatus === 35) {
+        friendlyError = usePattern
+          ? 'خطای -110 ملی‌پیامک: به جای رمز ورود پنل باید API Key (کلید وب‌سرویس) را وارد کنید یا شناسه الگو (BodyId) و نام کاربری را بررسی نمایید.'
+          : 'خطای -110 ملی‌پیامک (InvalidData): به جای رمز ورود پنل باید API Key (کلید وب‌سرویس) را وارد کنید و در صورت ارسال ساده، شماره خط ارسال‌کننده (from) باید معتبر و فعال باشد.';
+      } else if (valStr === '0' || valStr === '-1' || retStatus === 0) {
+        friendlyError = 'نام کاربری یا API Key ملی‌پیامک اشتباه است یا دسترسی وب‌سرویس فعال نیست.';
+      } else if (valStr === '2') {
+        friendlyError = 'اعتبار حساب ملی‌پیامک کافی نیست.';
+      } else if (valStr === '5' || valStr === '6' || valStr === '7') {
+        friendlyError = 'شماره خط ارسال‌کننده (from) یا متن/الگو مجاز نیست.';
+      } else if (valStr === '-2' || valStr === '-3' || valStr === '-4') {
+        friendlyError = 'کد الگوی (BodyId) واردشده در حساب ملی‌پیامک تایید نشده یا تعداد متغیرهای ارسالی با الگو مطابقت ندارد.';
+      }
+    }
+
+    const detail = friendlyError ? `${friendlyError} (${rawText})` : rawText;
     logNotification({
       channel: 'sms',
       eventType: opts.eventType,
       recipient,
-      payloadSummary: usePattern ? `[پترن ${opts.bodyId}] ${opts.text}` : opts.text,
+      payloadSummary: usePattern ? `[پترن ${cleanBodyId}] ${opts.text}` : opts.text,
       status: ok ? 'sent' : 'failed',
-      providerResponse: rawText,
+      providerResponse: detail,
     });
-    return { ok, status: ok ? 'sent' : 'failed', detail: rawText };
+    return { ok, status: ok ? 'sent' : 'failed', detail };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logNotification({

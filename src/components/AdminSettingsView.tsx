@@ -112,6 +112,7 @@ export const AdminSettingsView: React.FC<Props> = ({
   });
   const [detectedChats, setDetectedChats] = useState<Array<{ id: string; title: string; type: string }>>([]);
   const [testChannel, setTestChannel] = useState<'sms' | 'bale' | 'telegram' | 'email'>('sms');
+  const [testSmsPattern, setTestSmsPattern] = useState<'ticket' | 'reply' | 'alert' | 'task' | 'plain'>('ticket');
   const [testRecipient, setTestRecipient] = useState('');
 
   // Migration state
@@ -426,7 +427,11 @@ export const AdminSettingsView: React.FC<Props> = ({
     resetMessages();
     const res = await apiRequest<{ ok: boolean; detail: string }>('/api/notifications/test', {
       method: 'POST',
-      body: JSON.stringify({ channel: testChannel, recipient: testRecipient }),
+      body: JSON.stringify({
+        channel: testChannel,
+        recipient: testRecipient,
+        ...(testChannel === 'sms' ? { patternType: testSmsPattern } : {}),
+      }),
     });
     if (res.ok) setNotice(`نتیجه ارسال تست (${testChannel}): ${res.detail}`);
     else setError(`خطای ارسال تست: ${res.detail}`);
@@ -875,8 +880,11 @@ export const AdminSettingsView: React.FC<Props> = ({
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <input dir="ltr" value={notif.melipayamakUsername} onChange={(e) => setNotif({ ...notif, melipayamakUsername: e.target.value })} placeholder="Username" className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
-                <input dir="ltr" type="password" value={secretInputs.melipayamakPassword} onChange={(e) => setSecretInputs({ ...secretInputs, melipayamakPassword: e.target.value })} placeholder={notif.melipayamakPasswordSet ? 'رمز ذخیره شده است' : 'Password'} className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+                <input dir="ltr" type="password" value={secretInputs.melipayamakPassword} onChange={(e) => setSecretInputs({ ...secretInputs, melipayamakPassword: e.target.value })} placeholder={notif.melipayamakPasswordSet ? 'کلید API / رمز ذخیره شده است' : 'API Key یا رمز وب‌سرویس (نه رمز ورود)'} className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
               </div>
+              <p className="text-[11px] leading-5 text-amber-800">
+                نکته مهم: در ملی‌پیامک، فیلد رمز را با <strong>API Key (کلید وب‌سرویس)</strong> از پنل ملی‌پیامک پر کنید تا خطای <code className="font-mono ltr-inline">-110</code> نگیرید.
+              </p>
               <input dir="ltr" value={notif.melipayamakFrom} onChange={(e) => setNotif({ ...notif, melipayamakFrom: e.target.value })} placeholder="شماره خط ارسال‌کننده (مثال: 5000...)" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
               <label className="inline-flex items-center gap-2 text-xs text-slate-700">
                 <input type="checkbox" checked={notif.melipayamakUsePattern} onChange={(e) => setNotif({ ...notif, melipayamakUsePattern: e.target.checked })} />
@@ -1012,6 +1020,15 @@ export const AdminSettingsView: React.FC<Props> = ({
               <option value="telegram">ربات تلگرام</option>
               <option value="email">ایمیل SMTP</option>
             </select>
+            {testChannel === 'sms' && (
+              <select value={testSmsPattern} onChange={(e) => setTestSmsPattern(e.target.value as typeof testSmsPattern)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs">
+                <option value="ticket">الگوی ثبت تیکت</option>
+                <option value="reply">الگوی پاسخ کارشناس</option>
+                <option value="alert">الگوی تاخیر ۱ ساعته</option>
+                <option value="task">الگوی یادآوری پلنر</option>
+                <option value="plain">پیامک ساده (با خط ارسال‌کننده)</option>
+              </select>
+            )}
             <input dir="ltr" value={testRecipient} onChange={(e) => setTestRecipient(e.target.value)} placeholder="موبایل / Chat ID / ایمیل" className="flex-1 min-w-48 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs" />
             <button type="button" onClick={() => void handleTestSend()} className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F4C81] px-4 py-1.5 text-xs font-semibold text-white">
               <Send className="h-3.5 w-3.5" />
