@@ -249,19 +249,30 @@ SMTP_PASS=
 SMTP_FROM=
 `;
 
-export const README_FA = `# راهنمای استقرار روی سرور اوبونتو (Docker Compose + Nginx + SSL)
+function loadDeployFile(relPath: string, fallback: string): string {
+  try {
+    const fullPath = path.resolve(relPath);
+    if (fs.existsSync(fullPath)) {
+      return fs.readFileSync(fullPath, 'utf8');
+    }
+  } catch {
+    // Fall back to embedded copy
+  }
+  return fallback;
+}
 
-1. فایل‌های پروژه و محتویات این بسته را روی سرور اوبونتو (مثلاً /opt/dehkadeh-noc) قرار دهید.
-2. دستور نصب را اجرا کنید:
+export const README_FA = `# راهنمای نصب آسان سامانه دهکده مجازی وب (Ubuntu + Docker + SSL)
+
+1. دستور نصب تعاملی را اجرا کنید (تمام اطلاعات مثل نام دامنه، ایمیل SSL، کلیدهای اختیاری پیامک/بله/تلگرام/ایمیل و بکاپ خودکار در حین نصب از شما پرسیده می‌شود):
    \`\`\`bash
    chmod +x deploy.sh backup.sh
-   sudo bash deploy.sh noc.yourdomain.ir admin@yourdomain.ir
+   sudo bash deploy.sh
    \`\`\`
-3. برای تنظیم بکاپ روزانه خودکار در Cron (ساعت ۰۳:۰۰ بامداد):
-   \`\`\`bash
-   0 3 * * * /bin/bash /opt/dehkadeh-noc/backup.sh >> /var/log/noc-backup.log 2>&1
-   \`\`\`
-4. پس از اولین اجرا، وارد آدرس سامانه شوید و فرم راه‌اندازی اولیه مدیر (First-Run Setup) را تکمیل کنید.
+2. دستورات کاربردی:
+   - به‌روزرسانی از گیتهاب: \`sudo bash deploy.sh --update\`
+   - تلاش مجدد دریافت SSL: \`sudo bash deploy.sh --retry-ssl\`
+   - بکاپ دستی: \`sudo bash backup.sh\`
+3. پس از اولین اجرا، آدرس سامانه را در مرورگر باز کرده و فرم راه‌اندازی اولیه مدیر (First-Run Setup) را تکمیل کنید.
 `;
 
 export function streamDeployKitZip(res: Response): void {
@@ -271,12 +282,13 @@ export function streamDeployKitZip(res: Response): void {
   const archive = new ZipArchive({ zlib: { level: 9 } });
   archive.pipe(res);
 
-  archive.append(DOCKERFILE_CONTENT, { name: 'Dockerfile' });
-  archive.append(DOCKER_COMPOSE_CONTENT, { name: 'docker-compose.yml' });
-  archive.append(NGINX_CONF_CONTENT, { name: 'nginx/default.conf' });
+  archive.append(loadDeployFile('Dockerfile', DOCKERFILE_CONTENT), { name: 'Dockerfile' });
+  archive.append(loadDeployFile('.dockerignore', 'node_modules\ndist\ndata\n.git\n.env*\n!.env.example\n'), { name: '.dockerignore' });
+  archive.append(loadDeployFile('docker-compose.yml', DOCKER_COMPOSE_CONTENT), { name: 'docker-compose.yml' });
+  archive.append(loadDeployFile('nginx/default.conf', NGINX_CONF_CONTENT), { name: 'nginx/default.conf' });
   archive.append(ENV_EXAMPLE_DEPLOY, { name: '.env.example' });
-  archive.append(DEPLOY_SH_CONTENT, { name: 'deploy.sh', mode: 0o755 });
-  archive.append(BACKUP_SH_CONTENT, { name: 'backup.sh', mode: 0o755 });
+  archive.append(loadDeployFile('deploy.sh', DEPLOY_SH_CONTENT), { name: 'deploy.sh', mode: 0o755 });
+  archive.append(loadDeployFile('backup.sh', BACKUP_SH_CONTENT), { name: 'backup.sh', mode: 0o755 });
   archive.append(README_FA, { name: 'README-FA.md' });
 
   archive.finalize().catch((err: unknown) => {
