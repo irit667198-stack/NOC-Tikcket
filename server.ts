@@ -453,10 +453,25 @@ app.put('/api/users/:id', requireRole('admin'), (req, res) => {
     return;
   }
   const newPassword = String(req.body?.password || '');
+  if (newPassword.length > 0 && newPassword.length < 6) {
+    res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.' });
+    return;
+  }
   const passHash = newPassword.length >= 6 ? hashPassword(newPassword) : String(existing.password_hash || '');
   const role = ['admin', 'technician', 'customer'].includes(String(req.body?.role))
     ? String(req.body.role)
     : String(existing.role);
+  const nextActive = req.body?.active === undefined ? Number(existing.active) : (req.body.active ? 1 : 0);
+
+  if (existing.role === 'admin' && Number(existing.active) === 1 && (role !== 'admin' || nextActive === 0)) {
+    const activeAdmins = Number(
+      (db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'admin' AND active = 1").get() as { c: number }).c
+    );
+    if (activeAdmins <= 1) {
+      res.status(400).json({ error: 'امکان غیرفعال‌سازی یا تغییر نقش آخرین مدیر کل فعال سامانه وجود ندارد.' });
+      return;
+    }
+  }
 
   db.prepare(
     `UPDATE users SET full_name = ?, email = ?, mobile = ?, password_hash = ?, role = ?, organization_id = ?, specialty = ?, shift_status = ?, bale_chat_id = ?, telegram_chat_id = ?, sms_alerts_enabled = ?, active = ?
@@ -473,7 +488,7 @@ app.put('/api/users/:id', requireRole('admin'), (req, res) => {
     String(req.body?.baleChatId ?? existing.bale_chat_id),
     String(req.body?.telegramChatId ?? existing.telegram_chat_id),
     req.body?.smsAlertsEnabled === undefined ? Number(existing.sms_alerts_enabled) : (req.body.smsAlertsEnabled ? 1 : 0),
-    req.body?.active === undefined ? Number(existing.active) : (req.body.active ? 1 : 0),
+    nextActive,
     userId
   );
 

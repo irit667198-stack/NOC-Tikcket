@@ -292,7 +292,16 @@ export interface SlaReportData {
   tickets: Ticket[];
 }
 
+export interface MigrationSchemaInfo {
+  customCpts: Record<string, number>;
+  customTaxonomies: Record<string, number>;
+  customTables: Record<string, number>;
+  matched?: Record<string, string[]>;
+}
+
 export interface MigrationPreview {
+  exporterVersion?: string;
+  schemaInfo?: MigrationSchemaInfo;
   organizations: { total: number; newCount: number; duplicateCount: number };
   autoDetectedOrganizations?: number;
   users: { total: number; newCount: number; duplicateCount: number };

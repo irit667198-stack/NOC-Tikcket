@@ -476,9 +476,9 @@ function noc_discover_schema() {
             $ticket_cpts[] = $pt;
         } elseif (preg_match('/org|company|client|corp|sazman/i', $pt)) {
             $org_cpts[] = $pt;
-        } elseif (preg_match('/kb|knowledge|doc|wiki|guide|faq|article|runbook|solution|danesh/i', $pt)) {
+        } elseif (preg_match('/kb|knowledge|doc|wiki|guide|faq|article|runbook|solution|danesh|manual|sop|note|archive|report|help/i', $pt)) {
             $kb_cpts[] = $pt;
-        } elseif (preg_match('/task|todo|reminder|follow|schedule|checklist|vazif|yadav/i', $pt)) {
+        } elseif (preg_match('/task|todo|reminder|follow|schedule|checklist|vazif|yadav|agenda|event|plan/i', $pt)) {
             $task_cpts[] = $pt;
         }
     }
@@ -555,7 +555,7 @@ if (!isset($_GET['download'])) {
 $export = array(
     'exported_at' => gmdate('c'),
     'source' => home_url(),
-    'exporter_version' => '2.0-autodiscover',
+    'exporter_version' => '2.1-autodiscover',
     'schema_info' => $schema,
     'organizations' => array(),
     'users' => array(),
@@ -785,7 +785,7 @@ foreach ($schema['custom_tables'] as $tbl => $cnt) {
                 $pick_col($r, array('contact_person', 'contact', 'manager', 'owner'))
             );
         }
-    } elseif (preg_match('/kb|knowledge|doc|wiki|guide|faq|article|runbook|danesh/i', $lower_tbl)) {
+    } elseif (preg_match('/kb|knowledge|doc|wiki|guide|faq|article|runbook|danesh|manual|sop|note|archive|report|help/i', $lower_tbl)) {
         foreach ($rows as $r) {
             $title = $pick_col($r, array('title', 'name', 'subject', 'question'));
             if ($title === '') continue;
@@ -801,7 +801,7 @@ foreach ($schema['custom_tables'] as $tbl => $cnt) {
                 'created_at' => $pick_col($r, array('created_at', 'date', 'post_date')) ?: gmdate('c'),
             );
         }
-    } elseif (preg_match('/task|todo|reminder|follow|schedule|checklist|vazif|yadav/i', $lower_tbl)) {
+    } elseif (preg_match('/task|todo|reminder|follow|schedule|checklist|vazif|yadav|agenda|event|plan/i', $lower_tbl)) {
         foreach ($rows as $r) {
             $title = $pick_col($r, array('title', 'name', 'subject', 'task'));
             if ($title === '') continue;

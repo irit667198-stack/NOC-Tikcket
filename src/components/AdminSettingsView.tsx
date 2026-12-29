@@ -7,9 +7,11 @@ import {
   DatabaseBackup,
   Download,
   Palette,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
+  Search,
   Send,
   Trash2,
   Upload,
@@ -73,7 +75,8 @@ export const AdminSettingsView: React.FC<Props> = ({
   const [orgPhone, setOrgPhone] = useState('');
   const [orgContact, setOrgContact] = useState('');
 
-  // Users form
+  // Users form (create + edit)
+  const [userEditingId, setUserEditingId] = useState<string | null>(null);
   const [userName, setUserName] = useState('');
   const [userEmail, setUserEmail] = useState('');
   const [userMobile, setUserMobile] = useState('');
@@ -84,6 +87,11 @@ export const AdminSettingsView: React.FC<Props> = ({
   const [userShift, setUserShift] = useState<ShiftStatus>('on_duty');
   const [userBale, setUserBale] = useState('');
   const [userTelegram, setUserTelegram] = useState('');
+  const [userSmsAlerts, setUserSmsAlerts] = useState(true);
+  const [userActive, setUserActive] = useState(true);
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState<'all' | UserRole>('all');
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
 
   // Branding state
   const [brandDraft, setBrandDraft] = useState<BrandingSettings>(branding);
@@ -182,31 +190,93 @@ export const AdminSettingsView: React.FC<Props> = ({
     setOrgContact(o.contactPerson);
   };
 
+  const resetUserForm = () => {
+    setUserEditingId(null);
+    setUserName('');
+    setUserEmail('');
+    setUserMobile('');
+    setUserPassword('');
+    setUserRole('technician');
+    setUserOrgId('');
+    setUserSpecialty('');
+    setUserShift('on_duty');
+    setUserBale('');
+    setUserTelegram('');
+    setUserSmsAlerts(true);
+    setUserActive(true);
+  };
+
+  const handleEditUser = (u: User) => {
+    resetMessages();
+    setUserEditingId(u.id);
+    setUserName(u.fullName);
+    setUserEmail(u.email || '');
+    setUserMobile(u.mobile || '');
+    setUserPassword('');
+    setUserRole(u.role);
+    setUserOrgId(u.organizationId || '');
+    setUserSpecialty(u.specialty || '');
+    setUserShift(u.shiftStatus || 'on_duty');
+    setUserBale(u.baleChatId || '');
+    setUserTelegram(u.telegramChatId || '');
+    setUserSmsAlerts(u.smsAlertsEnabled !== false);
+    setUserActive(u.active !== false);
+  };
+
+  const handleDeleteUser = async (id: string) => {
+    resetMessages();
+    try {
+      await apiRequest(`/api/users/${id}`, { method: 'DELETE' });
+      setConfirmDeleteUserId(null);
+      if (userEditingId === id) resetUserForm();
+      setNotice('حساب کاربری با موفقیت حذف شد.');
+      onRefreshUsers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در حذف کاربر');
+    }
+  };
+
   const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
     resetMessages();
     try {
-      await apiRequest('/api/users', {
-        method: 'POST',
-        body: JSON.stringify({
-          fullName: userName,
-          email: userEmail,
-          mobile: userMobile,
-          password: userPassword,
-          role: userRole,
-          organizationId: userOrgId || null,
-          specialty: userSpecialty,
-          shiftStatus: userShift,
-          baleChatId: userBale,
-          telegramChatId: userTelegram,
-          smsAlertsEnabled: true,
-        }),
-      });
-      setNotice('کاربر جدید با موفقیت ثبت شد.');
-      setUserName(''); setUserEmail(''); setUserMobile(''); setUserPassword(''); setUserSpecialty(''); setUserBale(''); setUserTelegram('');
+      const payload: Record<string, unknown> = {
+        fullName: userName,
+        email: userEmail,
+        mobile: userMobile,
+        role: userRole,
+        organizationId: userRole === 'customer' ? (userOrgId || null) : (userOrgId || null),
+        specialty: userSpecialty,
+        shiftStatus: userShift,
+        baleChatId: userBale,
+        telegramChatId: userTelegram,
+        smsAlertsEnabled: userSmsAlerts,
+        active: userActive,
+      };
+      if (userPassword.trim().length > 0) {
+        if (userPassword.trim().length < 6) {
+          setError('رمز عبور باید حداقل ۶ کاراکتر باشد.');
+          return;
+        }
+        payload.password = userPassword.trim();
+      }
+      if (userEditingId) {
+        await apiRequest(`/api/users/${userEditingId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        setNotice('اطلاعات کاربر با موفقیت به‌روزرسانی شد.');
+      } else {
+        await apiRequest('/api/users', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setNotice('کاربر جدید با موفقیت ثبت شد.');
+      }
+      resetUserForm();
       onRefreshUsers();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'خطا در ثبت کاربر');
+      setError(err instanceof Error ? err.message : 'خطا در ذخیره اطلاعات کاربر');
     }
   };
 
@@ -477,70 +547,195 @@ export const AdminSettingsView: React.FC<Props> = ({
       )}
 
       {/* TAB: USERS & SHIFT TECHNICIANS */}
-      {tab === 'users' && (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          <form onSubmit={(e) => void handleSaveUser(e)} className="rounded-xl border border-slate-200/80 glass-surface p-5 space-y-3 lg:col-span-4">
-            <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
-              <Plus className="h-4 w-4 text-[#0F4C81]" />
-              افزودن کاربر یا کارشناس شیفت
-            </h3>
-            <input required value={userName} onChange={(e) => setUserName(e.target.value)} placeholder="نام و نام خانوادگی" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
-            <div className="grid grid-cols-2 gap-2">
-              <select value={userRole} onChange={(e) => setUserRole(e.target.value as UserRole)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
-                <option value="technician">کارشناس فنی</option>
-                <option value="customer">مشتری</option>
-                <option value="admin">مدیر شبکه</option>
-              </select>
-              <select value={userShift} onChange={(e) => setUserShift(e.target.value as ShiftStatus)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
-                <option value="on_duty">در شیفت فعال</option>
-                <option value="standby">آماده‌باش</option>
-                <option value="off_duty">خارج از شیفت</option>
-              </select>
-            </div>
-            <input dir="ltr" value={userMobile} onChange={(e) => setUserMobile(e.target.value)} placeholder="09123456789" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
-            <input dir="ltr" type="email" value={userEmail} onChange={(e) => setUserEmail(e.target.value)} placeholder="email@domain.ir" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
-            <input type="password" value={userPassword} onChange={(e) => setUserPassword(e.target.value)} placeholder="رمز عبور ورود (حداقل ۶ کاراکتر)" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
-            {userRole === 'customer' ? (
-              <select value={userOrgId} onChange={(e) => setUserOrgId(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">
-                <option value="">سازمان...</option>
-                {organizations.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-              </select>
-            ) : (
-              <input value={userSpecialty} onChange={(e) => setUserSpecialty(e.target.value)} placeholder="تخصص (سیسکو، میکروتیک، فایروال...)" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
-            )}
-            <div className="grid grid-cols-2 gap-2">
-              <input dir="ltr" value={userBale} onChange={(e) => setUserBale(e.target.value)} placeholder="Bale Chat ID" className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
-              <input dir="ltr" value={userTelegram} onChange={(e) => setUserTelegram(e.target.value)} placeholder="Telegram ID" className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
-            </div>
-            <button type="submit" className="w-full rounded-lg bg-[#0F4C81] py-2 text-xs font-semibold text-white">ثبت کاربر</button>
-          </form>
+      {tab === 'users' && (() => {
+        const q = userSearch.trim().toLowerCase();
+        const filteredUsers = users.filter((u) => {
+          if (userRoleFilter !== 'all' && u.role !== userRoleFilter) return false;
+          if (!q) return true;
+          return (
+            u.fullName.toLowerCase().includes(q) ||
+            (u.email || '').toLowerCase().includes(q) ||
+            (u.mobile || '').toLowerCase().includes(q) ||
+            (u.organizationName || '').toLowerCase().includes(q) ||
+            (u.specialty || '').toLowerCase().includes(q)
+          );
+        });
+        return (
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <form onSubmit={(e) => void handleSaveUser(e)} className={`rounded-xl border glass-surface p-5 space-y-3 lg:col-span-4 ${userEditingId ? 'border-[#0F4C81] ring-1 ring-[#0F4C81]/20' : 'border-slate-200/80'}`}>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                  {userEditingId ? <Pencil className="h-4 w-4 text-[#0F4C81]" /> : <Plus className="h-4 w-4 text-[#0F4C81]" />}
+                  {userEditingId ? 'ویرایش اطلاعات کاربر' : 'افزودن کاربر یا کارشناس شیفت'}
+                </h3>
+                {userEditingId && (
+                  <button type="button" onClick={resetUserForm} className="text-[11px] font-medium text-slate-500 hover:text-slate-800">انصراف</button>
+                )}
+              </div>
+              <input required value={userName} onChange={(e) => setUserName(e.target.value)} placeholder="نام و نام خانوادگی" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+              <div className="grid grid-cols-2 gap-2">
+                <select value={userRole} onChange={(e) => setUserRole(e.target.value as UserRole)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                  <option value="technician">کارشناس فنی</option>
+                  <option value="customer">مشتری</option>
+                  <option value="admin">مدیر شبکه</option>
+                </select>
+                <select value={userShift} onChange={(e) => setUserShift(e.target.value as ShiftStatus)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                  <option value="on_duty">در شیفت فعال</option>
+                  <option value="standby">آماده‌باش</option>
+                  <option value="off_duty">خارج از شیفت</option>
+                </select>
+              </div>
+              <input dir="ltr" value={userMobile} onChange={(e) => setUserMobile(e.target.value)} placeholder="09123456789" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+              <input dir="ltr" type="email" value={userEmail} onChange={(e) => setUserEmail(e.target.value)} placeholder="email@domain.ir" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+              <input
+                type="password"
+                value={userPassword}
+                onChange={(e) => setUserPassword(e.target.value)}
+                placeholder={userEditingId ? 'رمز عبور جدید (خالی بگذارید تا تغییر نکند)' : 'رمز عبور ورود (حداقل ۶ کاراکتر)'}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+              />
+              {userRole === 'customer' ? (
+                <select value={userOrgId} onChange={(e) => setUserOrgId(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">
+                  <option value="">بدون سازمان / انتخاب سازمان...</option>
+                  {organizations.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                </select>
+              ) : (
+                <input value={userSpecialty} onChange={(e) => setUserSpecialty(e.target.value)} placeholder="تخصص (سیسکو، میکروتیک، فایروال...)" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <input dir="ltr" value={userBale} onChange={(e) => setUserBale(e.target.value)} placeholder="Bale Chat ID" className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+                <input dir="ltr" value={userTelegram} onChange={(e) => setUserTelegram(e.target.value)} placeholder="Telegram ID" className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs" />
+              </div>
+              <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-slate-700">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={userActive} onChange={(e) => setUserActive(e.target.checked)} />
+                  حساب فعال
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={userSmsAlerts} onChange={(e) => setUserSmsAlerts(e.target.checked)} />
+                  اعلان پیامکی
+                </label>
+              </div>
+              <div className="flex gap-2">
+                <button type="submit" className="flex-1 rounded-lg bg-[#0F4C81] py-2 text-xs font-semibold text-white hover:bg-[#0c3d68]">
+                  {userEditingId ? 'ذخیره تغییرات کاربر' : 'ثبت کاربر'}
+                </button>
+                {userEditingId && (
+                  <button type="button" onClick={resetUserForm} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                    لغو
+                  </button>
+                )}
+              </div>
+            </form>
 
-          <div className="overflow-x-auto rounded-xl border border-slate-200/80 glass-surface lg:col-span-8">
-            <table className="w-full min-w-[600px] text-right text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                <tr>
-                  <th className="px-4 py-3">نام</th>
-                  <th className="px-4 py-3">نقش</th>
-                  <th className="px-4 py-3">موبایل</th>
-                  <th className="px-4 py-3">سازمان / تخصص</th>
-                  <th className="px-4 py-3">شیفت</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {users.map((u) => (
-                  <tr key={u.id} className="hover:bg-sky-50/30">
-                    <td className="px-4 py-2.5 font-semibold text-slate-900">{u.fullName}</td>
-                    <td className="px-4 py-2.5 text-slate-600">{ROLE_LABELS[u.role]}</td>
-                    <td className="px-4 py-2.5 font-mono tabular-nums ltr-inline text-slate-700">{u.mobile || '—'}</td>
-                    <td className="px-4 py-2.5 text-slate-600">{u.organizationName || u.specialty || '—'}</td>
-                    <td className="px-4 py-2.5 text-slate-600">{u.role === 'customer' ? '—' : SHIFT_STATUS_LABELS[u.shiftStatus]}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="rounded-xl border border-slate-200/80 glass-surface lg:col-span-8 flex flex-col">
+              <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3">
+                <div className="relative flex-1 min-w-44">
+                  <Search className="pointer-events-none absolute right-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="جستجوی نام، موبایل، ایمیل یا سازمان..."
+                    className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pr-8 pl-3 text-xs"
+                  />
+                </div>
+                <select
+                  value={userRoleFilter}
+                  onChange={(e) => setUserRoleFilter(e.target.value as 'all' | UserRole)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="all">همه نقش‌ها ({users.length})</option>
+                  <option value="admin">مدیر شبکه</option>
+                  <option value="technician">کارشناس فنی</option>
+                  <option value="customer">مشتری</option>
+                </select>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[680px] text-right text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-3">نام / ایمیل</th>
+                      <th className="px-3 py-3">نقش</th>
+                      <th className="px-3 py-3">موبایل</th>
+                      <th className="px-3 py-3">سازمان / تخصص</th>
+                      <th className="px-3 py-3">وضعیت</th>
+                      <th className="px-3 py-3 text-center">عملیات</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredUsers.map((u) => (
+                      <tr key={u.id} className={`hover:bg-sky-50/30 ${userEditingId === u.id ? 'bg-sky-50/70' : ''} ${u.active === false ? 'opacity-60' : ''}`}>
+                        <td className="px-4 py-2.5">
+                          <div className="font-semibold text-slate-900">{u.fullName}</div>
+                          {u.email && <div className="font-mono text-[11px] text-slate-500 ltr-inline">{u.email}</div>}
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-700">{ROLE_LABELS[u.role]}</td>
+                        <td className="px-3 py-2.5 font-mono tabular-nums ltr-inline text-slate-700">{u.mobile || '—'}</td>
+                        <td className="px-3 py-2.5 text-slate-600">{u.organizationName || u.specialty || '—'}</td>
+                        <td className="px-3 py-2.5 text-[11px]">
+                          {u.active === false ? (
+                            <span className="font-semibold text-rose-700">غیرفعال</span>
+                          ) : u.role === 'customer' ? (
+                            <span className="text-emerald-700">فعال</span>
+                          ) : (
+                            <span className="text-slate-600">{SHIFT_STATUS_LABELS[u.shiftStatus]}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleEditUser(u)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F4C81] hover:bg-sky-50"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              ویرایش
+                            </button>
+                            {confirmDeleteUserId === u.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteUser(u.id)}
+                                  className="rounded-md bg-rose-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-800"
+                                >
+                                  تایید حذف
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteUserId(null)}
+                                  className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600"
+                                >
+                                  لغو
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUserId(u.id)}
+                                className="rounded-md border border-slate-200 bg-white p-1 text-slate-400 hover:text-rose-700"
+                                aria-label={`حذف ${u.fullName}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                    {filteredUsers.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
+                          کاربری با این فیلتر یافت نشد.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* TAB: BRANDING */}
       {tab === 'branding' && (
@@ -885,9 +1080,14 @@ export const AdminSettingsView: React.FC<Props> = ({
           {migPreview && (
             <div className="rounded-xl border border-slate-200/80 glass-surface p-6 space-y-4">
               <h4 className="text-sm font-bold text-slate-900">پیش‌نمایش رکوردهای شناسایی‌شده</h4>
+              {!migPreview.exporterVersion && (migPreview.kbDocs.total === 0 || migPreview.tasks.total === 0) && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs leading-6 text-amber-950">
+                  <strong>توجه: این فایل با نسخه قدیمی اسکریپت وردپرس ساخته شده است</strong> و بخش مستندات فنی و وظایف در آن خالی ذخیره شده است. برای دریافت مستندات و وظایف، لطفاً فایل جدید <code className="font-mono ltr-inline">noc-wp-export.php</code> (نسخه ۲.۱ با کشف خودکار) را همین الان از «مرحله ۱» دانلود کرده، در روت وردپرس آپلود کنید و خروجی JSON جدید بگیرید.
+                </div>
+              )}
               {Boolean(migPreview.autoDetectedOrganizations && migPreview.autoDetectedOrganizations > 0) && (
                 <div className="rounded-lg border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs leading-6 text-sky-900">
-                  <strong>{migPreview.autoDetectedOrganizations}</strong> سازمان به‌صورت خودکار از نام کاربران و تیکت‌ها (داخل پرانتز) استخراج شد. برای انتقال دانشنامه و وظایف از وردپرس، نسخه جدید اسکریپت <code className="font-mono ltr-inline">noc-wp-export.php</code> (نسخه ۲ با کشف خودکار جداول و پست‌تایپ‌ها) را از بخش بالا دریافت و اجرا کنید.
+                  <strong>{migPreview.autoDetectedOrganizations}</strong> سازمان به‌صورت خودکار از نام کاربران و تیکت‌ها (داخل پرانتز) استخراج شد.
                 </div>
               )}
               <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
@@ -906,6 +1106,37 @@ export const AdminSettingsView: React.FC<Props> = ({
                   </div>
                 ))}
               </div>
+              {migPreview.schemaInfo && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-[11px] leading-6 text-slate-700 space-y-2">
+                  <div className="font-bold text-slate-900">
+                    گزارش ساختار کشف‌شده در وردپرس (<code className="font-mono ltr-inline">{migPreview.exporterVersion}</code>)
+                  </div>
+                  <div>
+                    <span className="font-semibold">پست‌تایپ‌های سفارشی (CPTs): </span>
+                    {Object.keys(migPreview.schemaInfo.customCpts).length > 0
+                      ? Object.entries(migPreview.schemaInfo.customCpts).map(([k, v]) => (
+                          <span key={k} className="ml-2 inline-block font-mono ltr-inline rounded bg-white px-1.5 py-0.5 border border-slate-200">{k}: {v}</span>
+                        ))
+                      : 'موردی یافت نشد'}
+                  </div>
+                  <div>
+                    <span className="font-semibold">جداول سفارشی دیتابیس: </span>
+                    {Object.keys(migPreview.schemaInfo.customTables).length > 0
+                      ? Object.entries(migPreview.schemaInfo.customTables).map(([k, v]) => (
+                          <span key={k} className="ml-2 inline-block font-mono ltr-inline rounded bg-white px-1.5 py-0.5 border border-slate-200">{k}: {v}</span>
+                        ))
+                      : 'موردی یافت نشد'}
+                  </div>
+                  <div>
+                    <span className="font-semibold">تاکسونومی‌ها: </span>
+                    {Object.keys(migPreview.schemaInfo.customTaxonomies).length > 0
+                      ? Object.entries(migPreview.schemaInfo.customTaxonomies).map(([k, v]) => (
+                          <span key={k} className="ml-2 inline-block font-mono ltr-inline rounded bg-white px-1.5 py-0.5 border border-slate-200">{k}: {v}</span>
+                        ))
+                      : 'موردی یافت نشد'}
+                  </div>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => void handleRunMigrationImport()}

@@ -975,6 +975,8 @@ export interface WpMigrationPayload {
   reminders?: Array<Record<string, unknown>>;
   tech_tasks?: Array<Record<string, unknown>>;
   settings?: Record<string, unknown>;
+  exporter_version?: string;
+  schema_info?: Record<string, unknown>;
 }
 
 function getWpId(item: Record<string, unknown>): string {
@@ -1167,7 +1169,30 @@ export function previewWpMigration(payload: WpMigrationPayload): MigrationPrevie
     }
   }
 
+  const exporterVersion = typeof payload.exporter_version === 'string' ? payload.exporter_version : undefined;
+  const rawSchema = payload.schema_info && typeof payload.schema_info === 'object'
+    ? (payload.schema_info as Record<string, unknown>)
+    : null;
+  const schemaInfo = rawSchema
+    ? {
+        customCpts: (rawSchema.custom_cpts && typeof rawSchema.custom_cpts === 'object'
+          ? rawSchema.custom_cpts
+          : {}) as Record<string, number>,
+        customTaxonomies: (rawSchema.custom_taxonomies && typeof rawSchema.custom_taxonomies === 'object'
+          ? rawSchema.custom_taxonomies
+          : {}) as Record<string, number>,
+        customTables: (rawSchema.custom_tables && typeof rawSchema.custom_tables === 'object'
+          ? rawSchema.custom_tables
+          : {}) as Record<string, number>,
+        matched: (rawSchema.matched && typeof rawSchema.matched === 'object'
+          ? rawSchema.matched
+          : undefined) as Record<string, string[]> | undefined,
+      }
+    : undefined;
+
   return {
+    exporterVersion,
+    schemaInfo,
     organizations: { total: orgs.length, newCount: orgs.length - orgDup, duplicateCount: orgDup },
     autoDetectedOrganizations: autoDetectedCount,
     users: { total: users.length, newCount: users.length - userDup, duplicateCount: userDup },
