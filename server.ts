@@ -660,7 +660,7 @@ app.post('/api/tickets', requireAuth, async (req: AuthedRequest, res) => {
       to: customerMobile,
       text: smsText,
       bodyId: cfg.melipayamakBodyIdTicket || undefined,
-      patternArgs: [customerName || 'مشتری', code, title.slice(0, 30)],
+      patternArgs: [customerName || 'مشتری', code],
       eventType: createdOnBehalf ? 'ticket_behalf_sms' : 'ticket_created_customer',
     });
     smsStatus = smsRes.status;
@@ -795,7 +795,7 @@ app.post('/api/tickets/:id/messages', requireAuth, async (req: AuthedRequest, re
         to: String(ticketRow.customer_mobile),
         text: `پاسخ جدید کارشناس به تیکت ${ticketRow.code} در سامانه پشتیبانی دهکده مجازی وب ثبت شد.`,
         bodyId: cfg.melipayamakBodyIdReply || undefined,
-        patternArgs: [String(ticketRow.code), user.fullName],
+        patternArgs: [String(ticketRow.customer_name || 'مشتری'), String(ticketRow.code)],
         eventType: 'ticket_reply_customer',
       }).catch(() => {});
     }
@@ -1399,6 +1399,7 @@ app.put('/api/settings/notifications', requireRole('admin'), (req, res) => {
   str('melipayamak_body_id_ticket', b.melipayamakBodyIdTicket);
   str('melipayamak_body_id_reply', b.melipayamakBodyIdReply);
   str('melipayamak_body_id_alert', b.melipayamakBodyIdAlert);
+  str('melipayamak_body_id_task', b.melipayamakBodyIdTask);
   str('melipayamak_template_behalf', b.melipayamakSmsTemplateBehalf);
 
   bool('bale_enabled', b.baleEnabled);

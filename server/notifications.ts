@@ -65,17 +65,19 @@ export async function sendMelipayamakSms(opts: {
   }
 
   try {
-    const usePattern = Boolean(cfg.melipayamakUsePattern && opts.bodyId && opts.patternArgs?.length);
+    const cleanBodyId = opts.bodyId ? String(opts.bodyId).replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).trim() : '';
+    const usePattern = Boolean(cfg.melipayamakUsePattern && cleanBodyId && opts.patternArgs?.length);
     const endpoint = usePattern
       ? 'https://rest.payamak-panel.com/api/SendSMS/BaseServiceNumber'
       : 'https://rest.payamak-panel.com/api/SendSMS/SendSMS';
+    const safeArgs = (opts.patternArgs || []).map((a) => String(a ?? '').replace(/;/g, '،').trim() || '-');
     const body = usePattern
       ? {
           username: cfg.melipayamakUsername,
           password: cfg.melipayamakPassword,
-          text: opts.patternArgs!.join(';'),
+          text: safeArgs.join(';'),
           to: recipient,
-          bodyId: Number(opts.bodyId),
+          bodyId: Number(cleanBodyId),
         }
       : {
           username: cfg.melipayamakUsername,
@@ -338,8 +340,6 @@ export async function notifyStaffNewTicket(ticket: {
       await sendMelipayamakSms({
         to: String(s.mobile),
         text: `NOC دهکده وب: تیکت ${ticket.priority} با کد ${ticket.code} (${ticket.organizationName}) ثبت شد.`,
-        bodyId: cfg.melipayamakBodyIdAlert || undefined,
-        patternArgs: [ticket.code, ticket.priority, ticket.organizationName || 'عمومی'],
         eventType: 'staff_ticket_alert',
       });
     }
@@ -363,11 +363,18 @@ export async function runOverdueAndAutoCloseCheck(): Promise<{
   // 1. Overdue Unanswered Ticket Alerts (first alert after X mins, repeat every Y hours)
   const openTickets = db
     .prepare(
-      `SELECT id, code, title, organization_name, priority, status, first_response_at, created_at, overdue_alert_count, last_overdue_alert_at
+      `SELECT id, code, title, customer_name, organization_name, priority, status, first_response_at, created_at, overdue_alert_count, last_overdue_alert_at
        FROM tickets
        WHERE status IN ('new', 'in_progress') AND first_response_at IS NULL`
     )
     .all();
+
+  const alertStaff = db
+    .prepare(
+      `SELECT id, mobile, sms_alerts_enabled FROM users
+       WHERE role IN ('admin', 'technician') AND active = 1 AND sms_alerts_enabled = 1 AND mobile != ''`
+    )
+    .all() as Array<{ id: string; mobile: string }>;
 
   for (const t of openTickets) {
     const createdMs = new Date(String(t.created_at)).getTime();
@@ -381,9 +388,20 @@ export async function runOverdueAndAutoCloseCheck(): Promise<{
       (count > 0 && hoursSinceLast >= cfg.overdueRepeatHours);
 
     if (shouldAlert) {
-      const msg = `هشدار تاخیر پاسخگویی (نوبت ${count + 1}): تیکت ${t.code} (${t.priority}) متعلق به ${t.organization_name || 'مشتری'} بیش از ${Math.round(ageMin)} دقیقه بی‌پاسخ مانده است.`;
+      const custLabel = String(t.customer_name || t.organization_name || 'مشتری');
+      const ticketCode = String(t.code);
+      const msg = `هشدار تاخیر پاسخگویی (نوبت ${count + 1}): تیکت ${ticketCode} (${t.priority}) متعلق به ${custLabel} بیش از ${Math.round(ageMin)} دقیقه بی‌پاسخ مانده است.`;
       await sendMessengerMessage('bale', cfg.baleAdminChatId, msg, 'overdue_alert');
       await sendMessengerMessage('telegram', cfg.telegramAdminChatId, msg, 'overdue_alert');
+      for (const st of alertStaff) {
+        await sendMelipayamakSms({
+          to: String(st.mobile),
+          text: msg,
+          bodyId: cfg.melipayamakBodyIdAlert || undefined,
+          patternArgs: [custLabel, ticketCode],
+          eventType: 'overdue_alert_sms',
+        });
+      }
       const nowIso = new Date().toISOString();
       db.prepare('UPDATE tickets SET overdue_alert_count = overdue_alert_count + 1, last_overdue_alert_at = ? WHERE id = ?').run(
         nowIso,
@@ -392,11 +410,11 @@ export async function runOverdueAndAutoCloseCheck(): Promise<{
       logNotification({
         channel: 'system',
         eventType: 'overdue_alert',
-        recipient: String(t.code),
+        recipient: ticketCode,
         payloadSummary: msg,
         status: 'sent',
       });
-      broadcastToStaff('alert:overdue', { ticketId: t.id, code: t.code, message: msg });
+      broadcastToStaff('alert:overdue', { ticketId: t.id, code: ticketCode, message: msg });
       overdueAlertsSent++;
     }
   }
@@ -479,9 +497,14 @@ export async function sendTaskReminder(taskId: string): Promise<{ ok: boolean; d
   const channel = String(tk.reminder_channel || 'bale');
 
   if ((channel === 'sms' || channel === 'both') && tk.tech_mobile) {
+    const techName = String(tk.assigned_tech_name || 'همکار');
+    const taskTitle = String(tk.title || 'وظیفه NOC');
+    const taskDesc = String(tk.description || `${tk.organization_name || 'عمومی'} (${tk.priority})`).slice(0, 140);
     await sendMelipayamakSms({
       to: String(tk.tech_mobile),
       text,
+      bodyId: cfg.melipayamakBodyIdTask || undefined,
+      patternArgs: [techName, taskTitle, taskDesc],
       eventType: 'task_reminder',
     });
   }

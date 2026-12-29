@@ -793,12 +793,39 @@ export const AdminSettingsView: React.FC<Props> = ({
                 <input type="checkbox" checked={notif.melipayamakUsePattern} onChange={(e) => setNotif({ ...notif, melipayamakUsePattern: e.target.checked })} />
                 استفاده از پترن خدماتی BaseServiceNumber (عبور از بلک‌لیست)
               </label>
-              <div className="grid grid-cols-3 gap-2">
-                <input dir="ltr" value={notif.melipayamakBodyIdTicket} onChange={(e) => setNotif({ ...notif, melipayamakBodyIdTicket: e.target.value })} placeholder="BodyId ثبت" className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
-                <input dir="ltr" value={notif.melipayamakBodyIdReply} onChange={(e) => setNotif({ ...notif, melipayamakBodyIdReply: e.target.value })} placeholder="BodyId پاسخ" className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
-                <input dir="ltr" value={notif.melipayamakBodyIdAlert} onChange={(e) => setNotif({ ...notif, melipayamakBodyIdAlert: e.target.value })} placeholder="BodyId هشدار" className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
+              <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
+                <div className="text-[11px] font-bold text-slate-800">کد الگوهای تاییدشده ملی‌پیامک (BodyId)</div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                      ثبت تیکت جدید <span className="text-slate-400">({'{0}'} نام، {'{1}'} کد)</span>
+                    </label>
+                    <input dir="ltr" value={notif.melipayamakBodyIdTicket} onChange={(e) => setNotif({ ...notif, melipayamakBodyIdTicket: e.target.value })} placeholder="مثال: 544800" className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                      پاسخ کارشناس <span className="text-slate-400">({'{0}'} نام، {'{1}'} کد)</span>
+                    </label>
+                    <input dir="ltr" value={notif.melipayamakBodyIdReply} onChange={(e) => setNotif({ ...notif, melipayamakBodyIdReply: e.target.value })} placeholder="مثال: 544802" className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                      هشدار تاخیر ۱ ساعته <span className="text-slate-400">({'{0}'} مشتری، {'{1}'} کد)</span>
+                    </label>
+                    <input dir="ltr" value={notif.melipayamakBodyIdAlert} onChange={(e) => setNotif({ ...notif, melipayamakBodyIdAlert: e.target.value })} placeholder="مثال: 565633" className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                      یادآوری پلنر / وظیفه <span className="text-slate-400">({'{0}'} همکار، {'{1}'} عنوان، {'{2}'} متن)</span>
+                    </label>
+                    <input dir="ltr" value={notif.melipayamakBodyIdTask || ''} onChange={(e) => setNotif({ ...notif, melipayamakBodyIdTask: e.target.value })} placeholder="مثال: 567529" className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
+                  </div>
+                </div>
               </div>
-              <textarea rows={2} value={notif.melipayamakSmsTemplateBehalf} onChange={(e) => setNotif({ ...notif, melipayamakSmsTemplateBehalf: e.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-600">متن پیش‌فرض پیامک ساده (در صورت غیرفعال بودن پترن)</label>
+                <textarea rows={2} value={notif.melipayamakSmsTemplateBehalf} onChange={(e) => setNotif({ ...notif, melipayamakSmsTemplateBehalf: e.target.value })} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs" />
+              </div>
             </section>
 
             {/* Bale & Telegram */}

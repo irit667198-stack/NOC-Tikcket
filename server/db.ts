@@ -299,6 +299,7 @@ export function getRawNotificationConfig() {
     melipayamakBodyIdTicket: getSetting('melipayamak_body_id_ticket', process.env.MELIPAYAMAK_BODY_ID_TICKET || ''),
     melipayamakBodyIdReply: getSetting('melipayamak_body_id_reply', process.env.MELIPAYAMAK_BODY_ID_REPLY || ''),
     melipayamakBodyIdAlert: getSetting('melipayamak_body_id_alert', process.env.MELIPAYAMAK_BODY_ID_ALERT || ''),
+    melipayamakBodyIdTask: getSetting('melipayamak_body_id_task', process.env.MELIPAYAMAK_BODY_ID_TASK || ''),
     melipayamakSmsTemplateBehalf: getSetting(
       'melipayamak_template_behalf',
       '{customerName} گرامی، تیکت شما با کد {ticketCode} در سامانه پشتیبانی دهکده مجازی وب ثبت و به کارشناس {techName} ارجاع شد.'
@@ -338,6 +339,7 @@ export function getPublicNotificationSettings(): NotificationSettings {
     melipayamakBodyIdTicket: raw.melipayamakBodyIdTicket,
     melipayamakBodyIdReply: raw.melipayamakBodyIdReply,
     melipayamakBodyIdAlert: raw.melipayamakBodyIdAlert,
+    melipayamakBodyIdTask: raw.melipayamakBodyIdTask,
     melipayamakSmsTemplateBehalf: raw.melipayamakSmsTemplateBehalf,
     baleEnabled: raw.baleEnabled,
     baleBotTokenSet: Boolean(raw.baleBotToken),
