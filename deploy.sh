@@ -389,7 +389,7 @@ issue_ssl_cert() {
   local domain="$1"
   local email="$2"
   info "در حال دریافت گواهی SSL رایگان (Let's Encrypt) برای $domain ..."
-  if docker compose run --rm certbot certonly \
+  if docker compose run --rm --entrypoint certbot certbot certonly \
     --webroot --webroot-path=/var/www/certbot \
     -d "$domain" --email "$email" --agree-tos --no-eff-email --non-interactive; then
     write_nginx_https "$domain"
@@ -438,7 +438,7 @@ case "${1:-}" in
     banner
     ensure_docker
     info "در حال دریافت آخرین تغییرات از گیتهاب..."
-    git pull --ff-only
+    git -c core.fileMode=false pull --ff-only
     info "در حال بیلد و اجرای مجدد کانتینرها (بدون حذف دیتابیس و پیوست‌ها)..."
     docker compose up -d --build
     wait_for_app_health || true

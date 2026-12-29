@@ -149,7 +149,7 @@ docker exec dehkadeh-noc-app curl -fsS http://127.0.0.1:3000/api/health
 ### ۵. دریافت گواهی SSL و فعال‌سازی HTTPS
 
 ```bash
-docker compose run --rm certbot certonly \
+docker compose run --rm --entrypoint certbot certbot certonly \
   --webroot --webroot-path=/var/www/certbot \
   -d noc.yourdomain.ir \
   --email admin@yourdomain.ir \

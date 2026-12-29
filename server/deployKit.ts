@@ -192,7 +192,7 @@ echo "ساخت و اجرای سرویس اپلیکیشن..."
 docker compose up -d --build noc-app
 
 echo "دریافت گواهی SSL از Let's Encrypt..."
-docker compose run --rm certbot certonly --webroot --webroot-path=/var/www/certbot \\
+docker compose run --rm --entrypoint certbot certbot certonly --webroot --webroot-path=/var/www/certbot \\
   -d "\$DOMAIN" --email "\$EMAIL" --agree-tos --no-eff-email || true
 
 docker compose up -d nginx certbot
