@@ -24,6 +24,7 @@ export async function apiRequest<T>(
   const res = await fetch(path, {
     ...options,
     headers,
+    credentials: 'include',
   });
 
   const contentType = res.headers.get('content-type') || '';
@@ -62,7 +63,7 @@ export async function downloadAuthenticatedFile(url: string, fallbackFilename: s
   if (sessionToken) {
     headers.set('Authorization', `Bearer ${sessionToken}`);
   }
-  const res = await fetch(url, { headers });
+  const res = await fetch(url, { headers, credentials: 'include' });
   if (!res.ok) {
     throw new Error('خطا در دانلود فایل.');
   }

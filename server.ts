@@ -33,11 +33,13 @@ import {
 } from './server/db.ts';
 import {
   type AuthedRequest,
+  clearSessionCookie,
   createSession,
   deleteSession,
   extractBearerToken,
   getUserByToken,
   hashPassword,
+  setSessionCookie,
   needsFirstRunSetup,
   requireAuth,
   requireRole,
@@ -225,6 +227,7 @@ app.post('/api/auth/setup', (req, res) => {
   }
 
   const token = createSession(id);
+  setSessionCookie(req, res, token);
   const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(id)!;
   res.status(201).json({ token, user: mapUser(userRow) });
 });
@@ -264,6 +267,7 @@ app.post('/api/auth/login', (req, res) => {
   }
 
   const token = createSession(String(row.id));
+  setSessionCookie(req, res, token);
   res.json({ token, user: mapUser(row) });
 });
 
@@ -405,6 +409,7 @@ app.post('/api/auth/password-reset/confirm', (req, res) => {
   }
 
   const token = createSession(String(userRow.id));
+  setSessionCookie(req, res, token);
   res.json({ ok: true, token, user: mapUser(userRow) });
 });
 
@@ -436,6 +441,7 @@ app.post('/api/auth/register', (req, res) => {
   ).run(id, fullName, email, mobile, hashPassword(password), organizationId, nowIso);
 
   const token = createSession(id);
+  setSessionCookie(req, res, token);
   const userRow = db
     .prepare(
       `SELECT u.*, o.name AS organization_name, o.sla_tier AS sla_tier
@@ -494,6 +500,7 @@ app.post('/api/auth/change-password', requireAuth, (req: AuthedRequest, res) => 
 app.post('/api/auth/logout', (req, res) => {
   const token = extractBearerToken(req);
   deleteSession(token);
+  clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 

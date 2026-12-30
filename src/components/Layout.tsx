@@ -4,6 +4,7 @@ import {
   BookOpen,
   CheckSquare,
   Inbox,
+  KeyRound,
   LogOut,
   Menu,
   MessageSquare,
@@ -27,6 +28,7 @@ interface Props {
   unreadChatCount: number;
   alertBanner: { text: string; tone: 'info' | 'warn' } | null;
   onDismissAlert: () => void;
+  onOpenChangePassword: () => void;
   onLogout: () => void;
   children: React.ReactNode;
 }
@@ -41,6 +43,7 @@ export const Layout: React.FC<Props> = ({
   unreadChatCount,
   alertBanner,
   onDismissAlert,
+  onOpenChangePassword,
   onLogout,
   children,
 }) => {
@@ -185,15 +188,28 @@ export const Layout: React.FC<Props> = ({
               <div className="truncate text-xs text-slate-500">{ROLE_LABELS[user.role]}</div>
             </div>
           </div>
-          <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={onLogout}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-rose-700"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              خروج
-            </button>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  onOpenChangePassword();
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F4C81] hover:underline"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                تغییر رمز
+              </button>
+              <button
+                type="button"
+                onClick={onLogout}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-rose-700"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                خروج
+              </button>
+            </div>
             <span className="font-mono text-[11px] tabular-nums text-slate-400 ltr-inline">
               {branding.emergencyPhone}
             </span>

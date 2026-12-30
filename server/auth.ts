@@ -3,7 +3,8 @@ import type { NextFunction, Request, Response } from 'express';
 import { db, mapUser } from './db.ts';
 import type { User, UserRole } from '../src/shared/types.ts';
 
-const SESSION_DURATION_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+const SESSION_DURATION_MS = 1000 * 60 * 60 * 24 * 7; // 7 days (well above 60-min minimum)
+const SESSION_COOKIE_NAME = 'noc_session';
 const SESSION_PEPPER = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 export function hashPassword(password: string): string {
@@ -77,10 +78,56 @@ export function getUserByToken(rawToken: string): User | null {
   return row ? mapUser(row) : null;
 }
 
+function readCookie(cookieHeader: string | undefined, name: string): string {
+  if (!cookieHeader) return '';
+  const pairs = cookieHeader.split(';');
+  for (const pair of pairs) {
+    const idx = pair.indexOf('=');
+    if (idx === -1) continue;
+    const key = pair.slice(0, idx).trim();
+    if (key === name) {
+      const raw = pair.slice(idx + 1).trim();
+      try {
+        return decodeURIComponent(raw);
+      } catch {
+        return raw;
+      }
+    }
+  }
+  return '';
+}
+
+function isSecureRequest(req: Request): boolean {
+  return req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+}
+
+export function setSessionCookie(req: Request, res: Response, token: string): void {
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isSecureRequest(req),
+    maxAge: SESSION_DURATION_MS,
+    path: '/',
+  });
+}
+
+export function clearSessionCookie(req: Request, res: Response): void {
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isSecureRequest(req),
+    path: '/',
+  });
+}
+
 export function extractBearerToken(req: Request): string {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     return authHeader.slice(7).trim();
+  }
+  const cookieToken = readCookie(req.headers.cookie, SESSION_COOKIE_NAME);
+  if (cookieToken) {
+    return cookieToken;
   }
   // Support SSE EventSource query param fallback for authenticated stream connections
   if (typeof req.query.token === 'string' && req.query.token.trim()) {

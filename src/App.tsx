@@ -13,6 +13,7 @@ import { LiveChatWidget } from './components/LiveChatWidget';
 import { LiveChatWorkbench } from './components/LiveChatWorkbench';
 import { LightboxModal } from './components/LightboxModal';
 import { SystemInfoModal } from './components/SystemInfoModal';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { apiRequest, getAuthToken, playNocAlertChime, setAuthToken } from './lib/api';
 import type {
@@ -30,6 +31,7 @@ import type {
 export default function App() {
   const [bootstrap, setBootstrap] = useState<AuthBootstrapStatus | null>(null);
   const [user, setUser] = useState<User | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
   const [bootError, setBootError] = useState('');
 
   const [activeView, setActiveView] = useState<AppView>('tickets');
@@ -50,6 +52,7 @@ export default function App() {
   const [chatWorkbenchOpen, setChatWorkbenchOpen] = useState(false);
   const [lightboxAttachment, setLightboxAttachment] = useState<Attachment | null>(null);
   const [systemInfoOpen, setSystemInfoOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [alertBanner, setAlertBanner] = useState<{ text: string; tone: 'info' | 'warn' } | null>(null);
 
   const loadBootstrap = useCallback(async () => {
@@ -62,7 +65,24 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void loadBootstrap();
+    let active = true;
+    const init = async () => {
+      try {
+        const [, me] = await Promise.all([
+          loadBootstrap(),
+          apiRequest<{ user: User }>('/api/auth/me').catch(() => null),
+        ]);
+        if (active && me?.user) {
+          setUser(me.user);
+        }
+      } finally {
+        if (active) setAuthChecking(false);
+      }
+    };
+    void init();
+    return () => {
+      active = false;
+    };
   }, [loadBootstrap]);
 
   const loadTickets = useCallback(async () => {
@@ -145,11 +165,12 @@ export default function App() {
     void loadTickets();
   }, [user, loadTickets]);
 
-  // Real-time SSE Connection
+  // Real-time SSE Connection (works with in-memory Bearer token OR HttpOnly cookie after refresh)
   useEffect(() => {
     const token = getAuthToken();
-    if (!user || user.mustChangePassword || !token) return;
-    const es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
+    if (!user || user.mustChangePassword) return;
+    const esUrl = token ? `/api/events?token=${encodeURIComponent(token)}` : '/api/events';
+    const es = new EventSource(esUrl, { withCredentials: true });
 
     es.addEventListener('ticket:created', (ev) => {
       try {
@@ -240,7 +261,7 @@ export default function App() {
     );
   }
 
-  if (!bootstrap) {
+  if (!bootstrap || authChecking) {
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
         <div className="text-sm font-medium text-slate-500">در حال بارگذاری سامانه پشتیبانی دهکده مجازی وب...</div>
@@ -299,6 +320,7 @@ export default function App() {
         unreadChatCount={unreadChatCount}
         alertBanner={alertBanner}
         onDismissAlert={() => setAlertBanner(null)}
+        onOpenChangePassword={() => setChangePasswordOpen(true)}
         onLogout={() => void handleLogout()}
       >
         {activeView === 'tickets' && (
@@ -419,6 +441,15 @@ export default function App() {
 
       <LightboxModal attachment={lightboxAttachment} onClose={() => setLightboxAttachment(null)} />
       <SystemInfoModal open={systemInfoOpen} onClose={() => setSystemInfoOpen(false)} />
+      <ChangePasswordModal
+        open={changePasswordOpen}
+        user={user}
+        onClose={() => setChangePasswordOpen(false)}
+        onChanged={(updated) => {
+          setUser(updated);
+          setAlertBanner({ text: 'رمز عبور شما با موفقیت تغییر کرد.', tone: 'info' });
+        }}
+      />
       <OfflineIndicator />
     </>
   );
