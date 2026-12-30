@@ -106,6 +106,18 @@ export function initSchema(): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS password_reset_otps (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      mobile TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      used INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pwd_otp_mobile ON password_reset_otps(mobile, created_at);
+
     CREATE TABLE IF NOT EXISTS tickets (
       id TEXT PRIMARY KEY,
       seq_num INTEGER,
@@ -322,6 +334,7 @@ export function getRawNotificationConfig() {
     melipayamakBodyIdReply: getSetting('melipayamak_body_id_reply', process.env.MELIPAYAMAK_BODY_ID_REPLY || ''),
     melipayamakBodyIdAlert: getSetting('melipayamak_body_id_alert', process.env.MELIPAYAMAK_BODY_ID_ALERT || ''),
     melipayamakBodyIdTask: getSetting('melipayamak_body_id_task', process.env.MELIPAYAMAK_BODY_ID_TASK || ''),
+    melipayamakBodyIdOtp: getSetting('melipayamak_body_id_otp', process.env.MELIPAYAMAK_BODY_ID_OTP || ''),
     melipayamakSmsTemplateBehalf: getSetting(
       'melipayamak_template_behalf',
       '{customerName} گرامی، تیکت شما با کد {ticketCode} در سامانه پشتیبانی دهکده مجازی وب ثبت و به کارشناس {techName} ارجاع شد.'
@@ -362,6 +375,7 @@ export function getPublicNotificationSettings(): NotificationSettings {
     melipayamakBodyIdReply: raw.melipayamakBodyIdReply,
     melipayamakBodyIdAlert: raw.melipayamakBodyIdAlert,
     melipayamakBodyIdTask: raw.melipayamakBodyIdTask,
+    melipayamakBodyIdOtp: raw.melipayamakBodyIdOtp,
     melipayamakSmsTemplateBehalf: raw.melipayamakSmsTemplateBehalf,
     baleEnabled: raw.baleEnabled,
     baleBotTokenSet: Boolean(raw.baleBotToken),
@@ -657,6 +671,7 @@ export function factoryResetSystem(
     db.exec('DELETE FROM kb_docs;');
     db.exec('DELETE FROM tech_tasks;');
     db.exec('DELETE FROM notification_logs;');
+    db.exec('DELETE FROM password_reset_otps;');
     db.exec('DELETE FROM organizations;');
 
     if (mode === 'full') {

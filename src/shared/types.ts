@@ -212,6 +212,7 @@ export interface NotificationSettings {
   melipayamakBodyIdReply: string;
   melipayamakBodyIdAlert: string;
   melipayamakBodyIdTask: string;
+  melipayamakBodyIdOtp: string;
   melipayamakSmsTemplateBehalf: string;
   baleEnabled: boolean;
   baleBotTokenSet: boolean;

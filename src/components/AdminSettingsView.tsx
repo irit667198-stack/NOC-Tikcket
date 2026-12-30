@@ -9,6 +9,7 @@ import {
   DatabaseBackup,
   Download,
   Globe,
+  KeyRound,
   Palette,
   Pencil,
   Play,
@@ -97,6 +98,14 @@ export const AdminSettingsView: React.FC<Props> = ({
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<'all' | UserRole>('all');
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+
+  // Instant admin password reset modal state (works without SMS or email)
+  const [pwdResetUser, setPwdResetUser] = useState<User | null>(null);
+  const [pwdResetValue, setPwdResetValue] = useState('');
+  const [pwdResetSendSms, setPwdResetSendSms] = useState(false);
+  const [pwdResetCopied, setPwdResetCopied] = useState(false);
+  const [pwdResetSubmitting, setPwdResetSubmitting] = useState(false);
+  const [pwdResetError, setPwdResetError] = useState('');
 
   // Branding state
   const [brandDraft, setBrandDraft] = useState<BrandingSettings>(branding);
@@ -323,6 +332,70 @@ export const AdminSettingsView: React.FC<Props> = ({
       onRefreshUsers();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطا در حذف کاربر');
+    }
+  };
+
+  const generateTempPassword = (): string => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+    const bytes = new Uint8Array(10);
+    window.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => chars[b % chars.length]).join('');
+  };
+
+  const openPwdResetModal = (u: User) => {
+    resetMessages();
+    setPwdResetUser(u);
+    setPwdResetValue(generateTempPassword());
+    setPwdResetSendSms(false);
+    setPwdResetCopied(false);
+    setPwdResetError('');
+  };
+
+  const handleCopyTempPassword = async () => {
+    if (!pwdResetValue) return;
+    try {
+      await navigator.clipboard.writeText(pwdResetValue);
+      setPwdResetCopied(true);
+      window.setTimeout(() => setPwdResetCopied(false), 2000);
+    } catch {
+      setPwdResetError('کپی خودکار انجام نشد؛ لطفاً رمز را به‌صورت دستی انتخاب و کپی کنید.');
+    }
+  };
+
+  const handleSubmitPwdReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pwdResetUser) return;
+    setPwdResetError('');
+    if (pwdResetValue.length < 6) {
+      setPwdResetError('رمز عبور جدید باید حداقل ۶ کاراکتر باشد.');
+      return;
+    }
+    setPwdResetSubmitting(true);
+    try {
+      const shouldSms = pwdResetSendSms && Boolean(pwdResetUser.mobile);
+      const res = await apiRequest<{ ok: boolean; smsSent: boolean; smsDetail: string }>(
+        `/api/users/${pwdResetUser.id}/reset-password`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            newPassword: pwdResetValue,
+            sendSms: shouldSms,
+          }),
+        }
+      );
+      const smsMsg = shouldSms
+        ? res.smsSent
+          ? ' و با پیامک ارسال شد.'
+          : ` اما ارسال پیامک انجام نشد (${res.smsDetail || 'خطای درگاه'})؛ رمز را دستی ارسال کنید.`
+        : '. می‌توانید رمز را کپی کرده و مستقیماً در اختیار کاربر بگذارید.';
+      setNotice(`رمز عبور موقت برای «${pwdResetUser.fullName}» ثبت شد${smsMsg}`);
+      setPwdResetUser(null);
+      setPwdResetValue('');
+      onRefreshUsers();
+    } catch (err) {
+      setPwdResetError(err instanceof Error ? err.message : 'خطا در تغییر رمز عبور کاربر');
+    } finally {
+      setPwdResetSubmitting(false);
     }
   };
 
@@ -760,7 +833,14 @@ export const AdminSettingsView: React.FC<Props> = ({
                     {filteredUsers.map((u) => (
                       <tr key={u.id} className={`hover:bg-sky-50/30 ${userEditingId === u.id ? 'bg-sky-50/70' : ''} ${u.active === false ? 'opacity-60' : ''}`}>
                         <td className="px-4 py-2.5">
-                          <div className="font-semibold text-slate-900">{u.fullName}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900">{u.fullName}</span>
+                            {u.hasPassword === false && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                                بدون رمز
+                              </span>
+                            )}
+                          </div>
                           {u.email && <div className="font-mono text-[11px] text-slate-500 ltr-inline">{u.email}</div>}
                         </td>
                         <td className="px-3 py-2.5 text-slate-700">{ROLE_LABELS[u.role]}</td>
@@ -777,6 +857,15 @@ export const AdminSettingsView: React.FC<Props> = ({
                         </td>
                         <td className="px-3 py-2.5">
                           <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openPwdResetModal(u)}
+                              className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                              title="تنظیم یا ریست رمز عبور بدون نیاز به ایمیل"
+                            >
+                              <KeyRound className="h-3 w-3" />
+                              رمز
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleEditUser(u)}
@@ -916,6 +1005,12 @@ export const AdminSettingsView: React.FC<Props> = ({
                       یادآوری پلنر / وظیفه <span className="text-slate-400">({'{0}'} همکار، {'{1}'} عنوان، {'{2}'} متن)</span>
                     </label>
                     <input dir="ltr" value={notif.melipayamakBodyIdTask || ''} onChange={(e) => setNotif({ ...notif, melipayamakBodyIdTask: e.target.value })} placeholder="مثال: 567529" className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                      کد تایید / ریست رمز عبور (اختیاری) <span className="text-slate-400">({'{0}'} نام، {'{1}'} کد تایید)</span>
+                    </label>
+                    <input dir="ltr" value={notif.melipayamakBodyIdOtp || ''} onChange={(e) => setNotif({ ...notif, melipayamakBodyIdOtp: e.target.value })} placeholder="کد الگوی OTP ملی‌پیامک (اگر خالی باشد به‌صورت پیامک ساده ارسال می‌شود)" className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs" />
                   </div>
                 </div>
               </div>
@@ -1516,6 +1611,117 @@ export const AdminSettingsView: React.FC<Props> = ({
                 className="rounded-lg bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-60"
               >
                 {resetSubmitting ? 'در حال اجرا...' : 'تایید و خام کردن سامانه'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Instant Admin Password Reset Modal (works without SMS or email) */}
+      {pwdResetUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={(e) => void handleSubmitPwdReset(e)}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="rounded-lg bg-amber-100 p-2 text-amber-800">
+                <KeyRound className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">تنظیم / ریست رمز عبور کاربر</h3>
+                <p className="mt-1 text-xs leading-5 text-slate-600">
+                  برای <strong className="text-slate-900">{pwdResetUser.fullName}</strong>
+                  {pwdResetUser.mobile ? (
+                    <> (<span className="font-mono ltr-inline">{pwdResetUser.mobile}</span>)</>
+                  ) : (
+                    ' (بدون شماره موبایل ثبت‌شده)'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {pwdResetUser.hasPassword === false && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-900">
+                این کاربر هنوز رمز عبور ندارد (احتمالاً از وردپرس منتقل شده است). با ثبت رمز موقت زیر، کاربر بلافاصله می‌تواند وارد سامانه شود.
+              </div>
+            )}
+
+            {pwdResetError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                {pwdResetError}
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                رمز عبور موقت جدید (حداقل ۶ کاراکتر)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  dir="ltr"
+                  type="text"
+                  required
+                  minLength={6}
+                  value={pwdResetValue}
+                  onChange={(e) => { setPwdResetValue(e.target.value); setPwdResetCopied(false); }}
+                  className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-[#0F4C81] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => { setPwdResetValue(generateTempPassword()); setPwdResetCopied(false); }}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  تولید تصادفی
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyTempPassword()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#0F4C81] bg-sky-50 px-2.5 py-2 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100 whitespace-nowrap"
+                >
+                  {pwdResetCopied ? <Check className="h-3.5 w-3.5 text-emerald-700" /> : <Copy className="h-3.5 w-3.5" />}
+                  {pwdResetCopied ? 'کپی شد' : 'کپی'}
+                </button>
+              </div>
+            </div>
+
+            <label className={`flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs ${pwdResetUser.mobile ? 'cursor-pointer text-slate-800' : 'opacity-60 text-slate-500'}`}>
+              <input
+                type="checkbox"
+                disabled={!pwdResetUser.mobile}
+                checked={pwdResetSendSms && Boolean(pwdResetUser.mobile)}
+                onChange={(e) => setPwdResetSendSms(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                ارسال رمز موقت با پیامک (ملی‌پیامک)
+                <span className="mt-0.5 block text-[11px] text-slate-500">
+                  {pwdResetUser.mobile
+                    ? 'اختیاری است؛ اگر پیامک هنوز تنظیم نشده، این تیک را نزنید و رمز را کپی کنید.'
+                    : 'برای این کاربر شماره موبایل ثبت نشده است.'}
+                </span>
+              </span>
+            </label>
+
+            <p className="text-[11px] leading-5 text-slate-500">
+              این روش بدون نیاز به ایمیل و پیامک کار می‌کند. پس از ذخیره، نشست‌های قبلی این کاربر بسته می‌شود تا با رمز جدید وارد شود.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={pwdResetSubmitting}
+                onClick={() => setPwdResetUser(null)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                انصراف
+              </button>
+              <button
+                type="submit"
+                disabled={pwdResetSubmitting}
+                className="rounded-lg bg-[#0F4C81] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c3d68] disabled:opacity-60"
+              >
+                {pwdResetSubmitting ? 'در حال ثبت...' : 'ذخیره رمز جدید'}
               </button>
             </div>
           </form>

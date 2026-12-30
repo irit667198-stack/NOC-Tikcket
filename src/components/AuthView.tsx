@@ -12,7 +12,7 @@ interface Props {
 }
 
 export const AuthView: React.FC<Props> = ({ bootstrap, onAuthenticated, onSetupComplete }) => {
-  const [mode, setMode] = useState<'setup' | 'login' | 'register'>(
+  const [mode, setMode] = useState<'setup' | 'login' | 'register' | 'reset'>(
     bootstrap.needsSetup ? 'setup' : 'login'
   );
   const [fullName, setFullName] = useState('');
@@ -24,6 +24,11 @@ export const AuthView: React.FC<Props> = ({ bootstrap, onAuthenticated, onSetupC
   const [orgs, setOrgs] = useState<Array<{ id: string; name: string }>>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
+  const [resetCode, setResetCode] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetNotice, setResetNotice] = useState('');
+  const [resetCooldown, setResetCooldown] = useState(0);
 
   useEffect(() => {
     setMode(bootstrap.needsSetup ? 'setup' : 'login');
@@ -36,6 +41,14 @@ export const AuthView: React.FC<Props> = ({ bootstrap, onAuthenticated, onSetupC
         .catch(() => {});
     }
   }, [mode]);
+
+  useEffect(() => {
+    if (resetCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResetCooldown((c) => (c > 1 ? c - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resetCooldown]);
 
   const handleSetup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,6 +114,64 @@ export const AuthView: React.FC<Props> = ({ bootstrap, onAuthenticated, onSetupC
       onAuthenticated(res.user, res.token);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'خطا در ثبت‌نام مشتری');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openResetMode = () => {
+    setError('');
+    setResetNotice('');
+    setResetCode('');
+    setResetNewPassword('');
+    setResetStep('request');
+    const candidate = normalizeDigits(identifier.trim()).replace(/[\s-]/g, '');
+    if (/^(\+98|0098|0)?9\d{9}$/.test(candidate)) {
+      setMobile(candidate);
+    }
+    setMode('reset');
+  };
+
+  const handleResetRequest = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setError('');
+    setResetNotice('');
+    setLoading(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; message: string }>('/api/auth/password-reset/request', {
+        method: 'POST',
+        body: JSON.stringify({
+          mobile: normalizeDigits(mobile.trim()),
+        }),
+      });
+      setResetNotice(res.message || 'کد تایید ۶ رقمی ارسال شد.');
+      setResetStep('confirm');
+      setResetCooldown(60);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در ارسال کد تایید پیامکی');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setResetNotice('');
+    setLoading(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; token: string; user: User }>('/api/auth/password-reset/confirm', {
+        method: 'POST',
+        body: JSON.stringify({
+          mobile: normalizeDigits(mobile.trim()),
+          code: normalizeDigits(resetCode.trim()).replace(/\D/g, ''),
+          newPassword: resetNewPassword,
+        }),
+      });
+      setAuthToken(res.token);
+      onAuthenticated(res.user, res.token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در تغییر رمز عبور');
     } finally {
       setLoading(false);
     }
@@ -261,9 +332,18 @@ export const AuthView: React.FC<Props> = ({ bootstrap, onAuthenticated, onSetupC
                       />
                     </div>
                     <div>
-                      <label htmlFor="login-pass" className="mb-1.5 block text-xs font-medium text-slate-700">
-                        رمز عبور
-                      </label>
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <label htmlFor="login-pass" className="block text-xs font-medium text-slate-700">
+                          رمز عبور
+                        </label>
+                        <button
+                          type="button"
+                          onClick={openResetMode}
+                          className="text-[11px] font-medium text-[#0F4C81] hover:underline"
+                        >
+                          فراموشی یا تنظیم رمز عبور (با پیامک)
+                        </button>
+                      </div>
                       <input
                         id="login-pass"
                         type="password"
@@ -289,6 +369,137 @@ export const AuthView: React.FC<Props> = ({ bootstrap, onAuthenticated, onSetupC
                       {loading ? 'در حال بررسی اعتبار...' : 'ورود به میزکار'}
                     </button>
                   </form>
+                ) : mode === 'reset' ? (
+                  resetStep === 'request' ? (
+                    <form onSubmit={(e) => void handleResetRequest(e)} className="space-y-4">
+                      <div>
+                        <h1 className="text-2xl font-bold text-slate-900">بازیابی یا تنظیم رمز عبور</h1>
+                        <p className="mt-1.5 text-xs leading-6 text-slate-600">
+                          بدون نیاز به ایمیل؛ کد تایید ۶ رقمی به شماره موبایل ثبت‌شده پیامک می‌شود. اگر ارسال پیامک هنوز فعال نیست، از مدیر شبکه بخواهید رمز عبور موقت برای شما تنظیم کند.
+                        </p>
+                      </div>
+                      <div>
+                        <label htmlFor="reset-mobile" className="mb-1.5 block text-xs font-medium text-slate-700">
+                          شماره موبایل ثبت‌شده در سامانه
+                        </label>
+                        <input
+                          id="reset-mobile"
+                          dir="ltr"
+                          required
+                          value={mobile}
+                          onChange={(e) => setMobile(e.target.value)}
+                          placeholder="09123456789"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono tabular-nums text-slate-900 outline-none focus:border-[#0F4C81] focus:ring-2 focus:ring-sky-100"
+                        />
+                      </div>
+
+                      {error && (
+                        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800" role="alert">
+                          {error}
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#0c3d68] disabled:opacity-60"
+                      >
+                        <KeyRound className="h-4 w-4" />
+                        {loading ? 'در حال ارسال کد...' : 'ارسال کد تایید پیامکی'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => { setMode('login'); setError(''); setResetNotice(''); }}
+                        className="w-full text-center text-xs font-medium text-slate-600 hover:text-slate-900"
+                      >
+                        بازگشت به صفحه ورود
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={(e) => void handleResetConfirm(e)} className="space-y-4">
+                      <div>
+                        <h1 className="text-2xl font-bold text-slate-900">تایید کد و رمز جدید</h1>
+                        <p className="mt-1.5 text-xs leading-6 text-slate-600">
+                          کد ۶ رقمی ارسال‌شده به شماره{' '}
+                          <strong className="font-mono ltr-inline text-slate-900">{normalizeDigits(mobile.trim())}</strong>{' '}
+                          را همراه با رمز عبور جدید وارد کنید.
+                        </p>
+                      </div>
+
+                      {resetNotice && (
+                        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900">
+                          {resetNotice}
+                        </div>
+                      )}
+
+                      <div>
+                        <label htmlFor="reset-code" className="mb-1.5 block text-xs font-medium text-slate-700">
+                          کد تایید ۶ رقمی پیامک‌شده
+                        </label>
+                        <input
+                          id="reset-code"
+                          dir="ltr"
+                          inputMode="numeric"
+                          required
+                          maxLength={6}
+                          value={resetCode}
+                          onChange={(e) => setResetCode(normalizeDigits(e.target.value).replace(/\D/g, '').slice(0, 6))}
+                          placeholder="123456"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-center font-mono text-lg tracking-widest tabular-nums text-slate-900 outline-none focus:border-[#0F4C81] focus:ring-2 focus:ring-sky-100"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="reset-new-pass" className="mb-1.5 block text-xs font-medium text-slate-700">
+                          رمز عبور جدید (حداقل ۶ کاراکتر)
+                        </label>
+                        <input
+                          id="reset-new-pass"
+                          type="password"
+                          required
+                          minLength={6}
+                          value={resetNewPassword}
+                          onChange={(e) => setResetNewPassword(e.target.value)}
+                          placeholder="رمز عبور جدید را وارد کنید"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-[#0F4C81] focus:ring-2 focus:ring-sky-100"
+                        />
+                      </div>
+
+                      {error && (
+                        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800" role="alert">
+                          {error}
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#0c3d68] disabled:opacity-60"
+                      >
+                        <KeyRound className="h-4 w-4" />
+                        {loading ? 'در حال ثبت رمز جدید...' : 'تایید کد، تغییر رمز و ورود'}
+                      </button>
+
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          disabled={resetCooldown > 0 || loading}
+                          onClick={() => void handleResetRequest()}
+                          className="font-medium text-[#0F4C81] hover:underline disabled:text-slate-400 disabled:no-underline"
+                        >
+                          {resetCooldown > 0 ? `ارسال مجدد کد (${resetCooldown} ثانیه)` : 'ارسال مجدد کد تایید'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { setResetStep('request'); setError(''); setResetNotice(''); }}
+                          className="font-medium text-slate-600 hover:text-slate-900"
+                        >
+                          تغییر شماره موبایل
+                        </button>
+                      </div>
+                    </form>
+                  )
                 ) : (
                   <form onSubmit={(e) => void handleRegister(e)} className="space-y-4">
                     <div>

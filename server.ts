@@ -267,6 +267,147 @@ app.post('/api/auth/login', (req, res) => {
   res.json({ token, user: mapUser(row) });
 });
 
+// === PASSWORD RESET (SMS OTP - NO EMAIL) ===
+app.post('/api/auth/password-reset/request', async (req, res) => {
+  const mobile = normalizeIranMobile(String(req.body?.mobile || ''));
+  if (!mobile || !/^09\d{9}$/.test(mobile)) {
+    res.status(400).json({ error: 'لطفاً یک شماره موبایل معتبر ایرانی (مثال: 09123456789) وارد کنید.' });
+    return;
+  }
+
+  const cfg = getRawNotificationConfig();
+  if (!cfg.melipayamakEnabled || !cfg.melipayamakUsername || !cfg.melipayamakPassword) {
+    res.status(503).json({
+      error: 'ارسال پیامک در حال حاضر فعال نیست. لطفاً با مدیر شبکه تماس بگیرید تا رمز عبور موقت برای شما تنظیم کند.',
+    });
+    return;
+  }
+
+  // Rate limit: max 1 OTP per 60 seconds per mobile
+  const recent = db
+    .prepare('SELECT created_at FROM password_reset_otps WHERE mobile = ? ORDER BY created_at DESC LIMIT 1')
+    .get(mobile) as { created_at: string } | undefined;
+  if (recent) {
+    const elapsedSec = (Date.now() - new Date(recent.created_at).getTime()) / 1000;
+    if (elapsedSec < 60) {
+      res.status(429).json({
+        error: `لطفاً ${Math.ceil(60 - elapsedSec)} ثانیه دیگر برای درخواست مجدد کد صبر کنید.`,
+      });
+      return;
+    }
+  }
+
+  const userRow = db
+    .prepare('SELECT id, full_name, mobile FROM users WHERE active = 1 AND mobile = ? LIMIT 1')
+    .get(mobile) as { id: string; full_name: string; mobile: string } | undefined;
+
+  if (!userRow) {
+    // Generic response to prevent mobile enumeration
+    res.json({
+      ok: true,
+      message: 'اگر این شماره موبایل در سامانه ثبت شده باشد، کد تایید ۶ رقمی پیامک می‌شود.',
+    });
+    return;
+  }
+
+  const otpCode = String(crypto.randomInt(100000, 999999));
+  const nowIso = new Date().toISOString();
+  const expiresIso = new Date(Date.now() + 10 * 60_000).toISOString();
+  const otpId = newId('otp');
+
+  db.prepare('UPDATE password_reset_otps SET used = 1 WHERE user_id = ? AND used = 0').run(userRow.id);
+  db.prepare(
+    `INSERT INTO password_reset_otps (id, user_id, mobile, code_hash, expires_at, attempts, used, created_at)
+     VALUES (?, ?, ?, ?, ?, 0, 0, ?)`
+  ).run(otpId, userRow.id, mobile, hashPassword(otpCode), expiresIso, nowIso);
+
+  const smsRes = await sendMelipayamakSms({
+    to: mobile,
+    text: `${userRow.full_name} گرامی، کد تایید بازنشانی رمز عبور شما در سامانه پشتیبانی دهکده مجازی وب: ${otpCode} (اعتبار ۱۰ دقیقه)`,
+    bodyId: cfg.melipayamakBodyIdOtp || undefined,
+    patternArgs: cfg.melipayamakBodyIdOtp ? [userRow.full_name, otpCode] : undefined,
+    eventType: 'password_reset_otp',
+  });
+
+  if (!smsRes.ok) {
+    db.prepare('UPDATE password_reset_otps SET used = 1 WHERE id = ?').run(otpId);
+    res.status(502).json({
+      error: 'ارسال پیامک کد تایید ناموفق بود. لطفاً با مدیر شبکه تماس بگیرید تا رمز عبور موقت برای شما تنظیم کند.',
+    });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    message: 'کد تایید ۶ رقمی به شماره موبایل شما پیامک شد (اعتبار ۱۰ دقیقه).',
+  });
+});
+
+app.post('/api/auth/password-reset/confirm', (req, res) => {
+  const mobile = normalizeIranMobile(String(req.body?.mobile || ''));
+  const code = normalizeDigits(String(req.body?.code || '')).replace(/\D/g, '');
+  const newPassword = String(req.body?.newPassword || '');
+
+  if (!mobile || !/^09\d{9}$/.test(mobile)) {
+    res.status(400).json({ error: 'شماره موبایل معتبر نیست.' });
+    return;
+  }
+  if (code.length !== 6) {
+    res.status(400).json({ error: 'کد تایید باید ۶ رقم باشد.' });
+    return;
+  }
+  if (newPassword.length < 6) {
+    res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.' });
+    return;
+  }
+
+  const otpRow = db
+    .prepare(
+      `SELECT id, user_id, code_hash, expires_at, attempts
+       FROM password_reset_otps
+       WHERE mobile = ? AND used = 0
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(mobile) as { id: string; user_id: string; code_hash: string; expires_at: string; attempts: number } | undefined;
+
+  if (!otpRow) {
+    res.status(400).json({ error: 'کد تایید معتبر یافت نشد. لطفاً مجدداً درخواست کد دهید.' });
+    return;
+  }
+  if (new Date(otpRow.expires_at).getTime() < Date.now()) {
+    db.prepare('UPDATE password_reset_otps SET used = 1 WHERE id = ?').run(otpRow.id);
+    res.status(400).json({ error: 'کد تایید منقضی شده است. لطفاً کد جدید دریافت کنید.' });
+    return;
+  }
+  if (Number(otpRow.attempts) >= 5) {
+    db.prepare('UPDATE password_reset_otps SET used = 1 WHERE id = ?').run(otpRow.id);
+    res.status(429).json({ error: 'تعداد تلاش‌های اشتباه بیش از حد مجاز است. لطفاً کد جدید دریافت کنید.' });
+    return;
+  }
+
+  if (!verifyPassword(code, otpRow.code_hash)) {
+    db.prepare('UPDATE password_reset_otps SET attempts = attempts + 1 WHERE id = ?').run(otpRow.id);
+    res.status(400).json({ error: 'کد تایید واردشده اشتباه است.' });
+    return;
+  }
+
+  db.prepare('UPDATE password_reset_otps SET used = 1 WHERE user_id = ? AND used = 0').run(otpRow.user_id);
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), otpRow.user_id);
+  // Invalidate old sessions after password reset
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(otpRow.user_id);
+
+  const userRow = db
+    .prepare(`SELECT u.*, o.name AS organization_name, o.sla_tier AS sla_tier FROM users u LEFT JOIN organizations o ON o.id = u.organization_id WHERE u.id = ? AND u.active = 1`)
+    .get(otpRow.user_id);
+  if (!userRow) {
+    res.status(404).json({ error: 'حساب کاربری فعال نیست.' });
+    return;
+  }
+
+  const token = createSession(String(userRow.id));
+  res.json({ ok: true, token, user: mapUser(userRow) });
+});
+
 app.post('/api/auth/register', (req, res) => {
   const fullName = String(req.body?.fullName || '').trim();
   const email = String(req.body?.email || '').trim().toLowerCase();
@@ -498,6 +639,42 @@ app.put('/api/users/:id', requireRole('admin'), (req, res) => {
     .prepare(`SELECT u.*, o.name AS organization_name, o.sla_tier AS sla_tier FROM users u LEFT JOIN organizations o ON o.id = u.organization_id WHERE u.id = ?`)
     .get(userId)!;
   res.json({ user: mapUser(row) });
+});
+
+app.post('/api/users/:id/reset-password', requireRole('admin'), async (req, res) => {
+  const userId = String(req.params.id);
+  const newPassword = String(req.body?.newPassword || '');
+  const sendSms = Boolean(req.body?.sendSms);
+
+  if (newPassword.length < 6) {
+    res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.' });
+    return;
+  }
+
+  const userRow = db.prepare('SELECT id, full_name, mobile FROM users WHERE id = ?').get(userId) as
+    | { id: string; full_name: string; mobile: string }
+    | undefined;
+  if (!userRow) {
+    res.status(404).json({ error: 'کاربر یافت نشد.' });
+    return;
+  }
+
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), userId);
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+
+  let smsSent = false;
+  let smsDetail = '';
+  if (sendSms && userRow.mobile) {
+    const smsRes = await sendMelipayamakSms({
+      to: userRow.mobile,
+      text: `${userRow.full_name} گرامی، رمز عبور موقت شما در سامانه پشتیبانی دهکده مجازی وب: ${newPassword}`,
+      eventType: 'admin_password_reset',
+    });
+    smsSent = smsRes.ok && smsRes.status === 'sent';
+    smsDetail = smsRes.detail;
+  }
+
+  res.json({ ok: true, smsSent, smsDetail });
 });
 
 app.delete('/api/users/:id', requireRole('admin'), (req: AuthedRequest, res) => {
@@ -1402,6 +1579,7 @@ app.put('/api/settings/notifications', requireRole('admin'), (req, res) => {
   str('melipayamak_body_id_reply', b.melipayamakBodyIdReply);
   str('melipayamak_body_id_alert', b.melipayamakBodyIdAlert);
   str('melipayamak_body_id_task', b.melipayamakBodyIdTask);
+  str('melipayamak_body_id_otp', b.melipayamakBodyIdOtp);
   str('melipayamak_template_behalf', b.melipayamakSmsTemplateBehalf);
 
   bool('bale_enabled', b.baleEnabled);
