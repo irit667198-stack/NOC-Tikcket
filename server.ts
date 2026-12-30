@@ -643,6 +643,10 @@ app.put('/api/users/:id', requireRole('admin'), (req, res) => {
     return;
   }
   const passHash = newPassword.length >= 4 ? hashPassword(newPassword) : String(existing.password_hash || '');
+  const nextMustChange =
+    newPassword.length >= 4
+      ? (req.body?.requirePasswordChange === false ? 0 : 1)
+      : Number(existing.must_change_password || 0);
   const role = ['admin', 'technician', 'customer'].includes(String(req.body?.role))
     ? String(req.body.role)
     : String(existing.role);
@@ -659,13 +663,14 @@ app.put('/api/users/:id', requireRole('admin'), (req, res) => {
   }
 
   db.prepare(
-    `UPDATE users SET full_name = ?, email = ?, mobile = ?, password_hash = ?, role = ?, organization_id = ?, specialty = ?, shift_status = ?, bale_chat_id = ?, telegram_chat_id = ?, sms_alerts_enabled = ?, active = ?
+    `UPDATE users SET full_name = ?, email = ?, mobile = ?, password_hash = ?, must_change_password = ?, role = ?, organization_id = ?, specialty = ?, shift_status = ?, bale_chat_id = ?, telegram_chat_id = ?, sms_alerts_enabled = ?, active = ?
      WHERE id = ?`
   ).run(
     String(req.body?.fullName ?? existing.full_name).trim(),
     String(req.body?.email ?? existing.email).trim().toLowerCase(),
     normalizeIranMobile(String(req.body?.mobile ?? existing.mobile)),
     passHash,
+    nextMustChange,
     role,
     req.body?.organizationId === undefined ? existing.organization_id : (req.body.organizationId || null),
     String(req.body?.specialty ?? existing.specialty),
@@ -676,6 +681,9 @@ app.put('/api/users/:id', requireRole('admin'), (req, res) => {
     nextActive,
     userId
   );
+  if (newPassword.length >= 4) {
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+  }
 
   const row = db
     .prepare(`SELECT u.*, o.name AS organization_name, o.sla_tier AS sla_tier FROM users u LEFT JOIN organizations o ON o.id = u.organization_id WHERE u.id = ?`)
@@ -687,7 +695,7 @@ app.post('/api/users/:id/reset-password', requireRole('admin'), async (req: Auth
   const userId = String(req.params.id);
   const newPassword = String(req.body?.newPassword || '');
   const sendSms = Boolean(req.body?.sendSms);
-  const forceChange = req.body?.requirePasswordChange === false ? 0 : (req.user?.id === userId ? 0 : 1);
+  const forceChange = req.body?.requirePasswordChange === false ? 0 : 1;
 
   if (newPassword.length < 4) {
     res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد.' });
@@ -2025,8 +2033,22 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve('dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          if (
+            filePath.endsWith('.html') ||
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('registerSW.js') ||
+            filePath.endsWith('manifest.webmanifest')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

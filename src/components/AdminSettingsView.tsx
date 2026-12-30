@@ -761,6 +761,11 @@ export const AdminSettingsView: React.FC<Props> = ({
                 placeholder={userEditingId ? 'رمز عبور جدید (خالی بگذارید تا تغییر نکند)' : 'رمز عبور ورود (حداقل ۴ کاراکتر)'}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
               />
+              {userEditingId && userPassword.trim().length > 0 && (
+                <p className="text-[11px] leading-5 text-sky-800">
+                  با ذخیره رمز جدید، کاربر در اولین ورود ملزم به انتخاب رمز عبور شخصی خواهد شد.
+                </p>
+              )}
               {userRole === 'customer' ? (
                 <select value={userOrgId} onChange={(e) => setUserOrgId(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">
                   <option value="">بدون سازمان / انتخاب سازمان...</option>
@@ -838,6 +843,11 @@ export const AdminSettingsView: React.FC<Props> = ({
                             {u.hasPassword === false && (
                               <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
                                 بدون رمز
+                              </span>
+                            )}
+                            {u.mustChangePassword && (
+                              <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-900">
+                                الزام تغییر رمز
                               </span>
                             )}
                           </div>
