@@ -91,6 +91,7 @@ export function initSchema(): void {
       sms_alerts_enabled INTEGER NOT NULL DEFAULT 1,
       avatar_url TEXT NOT NULL DEFAULT '',
       active INTEGER NOT NULL DEFAULT 1,
+      must_change_password INTEGER NOT NULL DEFAULT 0,
       external_wp_id TEXT UNIQUE,
       created_at TEXT NOT NULL
     );
@@ -276,6 +277,11 @@ export function initSchema(): void {
 
     CREATE INDEX IF NOT EXISTS idx_notif_logs_created ON notification_logs(created_at DESC);
   `);
+
+  const userCols = (db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>).map((c) => c.name);
+  if (!userCols.includes('must_change_password')) {
+    db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
+  }
 }
 
 export function getSetting(key: string, fallback = ''): string {
@@ -438,6 +444,7 @@ export function mapUser(row: Record<string, unknown>): User {
     avatarUrl: String(row.avatar_url || ''),
     active: Number(row.active) === 1,
     hasPassword: Boolean(row.password_hash && String(row.password_hash).length > 10),
+    mustChangePassword: Number(row.must_change_password) === 1,
     externalWpId: row.external_wp_id ? String(row.external_wp_id) : null,
     createdAt: String(row.created_at),
   };

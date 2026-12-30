@@ -356,8 +356,8 @@ app.post('/api/auth/password-reset/confirm', (req, res) => {
     res.status(400).json({ error: 'کد تایید باید ۶ رقم باشد.' });
     return;
   }
-  if (newPassword.length < 6) {
-    res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.' });
+  if (newPassword.length < 4) {
+    res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد.' });
     return;
   }
 
@@ -392,7 +392,7 @@ app.post('/api/auth/password-reset/confirm', (req, res) => {
   }
 
   db.prepare('UPDATE password_reset_otps SET used = 1 WHERE user_id = ? AND used = 0').run(otpRow.user_id);
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), otpRow.user_id);
+  db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(hashPassword(newPassword), otpRow.user_id);
   // Invalidate old sessions after password reset
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(otpRow.user_id);
 
@@ -447,6 +447,48 @@ app.post('/api/auth/register', (req, res) => {
 
 app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
   res.json({ user: req.user });
+});
+
+app.post('/api/auth/change-password', requireAuth, (req: AuthedRequest, res) => {
+  const userId = req.user!.id;
+  const currentPassword = String(req.body?.currentPassword || '');
+  const newPassword = String(req.body?.newPassword || '');
+  const confirmPassword = req.body?.confirmPassword !== undefined ? String(req.body.confirmPassword) : null;
+
+  if (newPassword.length < 4) {
+    res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد.' });
+    return;
+  }
+  if (confirmPassword !== null && newPassword !== confirmPassword) {
+    res.status(400).json({ error: 'رمز عبور جدید و تکرار آن یکسان نیستند.' });
+    return;
+  }
+
+  const row = db
+    .prepare('SELECT password_hash, must_change_password FROM users WHERE id = ? AND active = 1')
+    .get(userId) as { password_hash: string; must_change_password: number } | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'حساب کاربری یافت نشد.' });
+    return;
+  }
+
+  const forced = Number(row.must_change_password) === 1;
+  if (!forced && row.password_hash && String(row.password_hash).length > 10) {
+    if (!currentPassword || !verifyPassword(currentPassword, row.password_hash)) {
+      res.status(400).json({ error: 'رمز عبور فعلی اشتباه است.' });
+      return;
+    }
+  }
+
+  db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(
+    hashPassword(newPassword),
+    userId
+  );
+
+  const updated = db
+    .prepare(`SELECT u.*, o.name AS organization_name, o.sla_tier AS sla_tier FROM users u LEFT JOIN organizations o ON o.id = u.organization_id WHERE u.id = ?`)
+    .get(userId)!;
+  res.json({ ok: true, user: mapUser(updated) });
 });
 
 app.post('/api/auth/logout', (req, res) => {
@@ -571,7 +613,7 @@ app.post('/api/users', requireRole('admin', 'technician'), (req: AuthedRequest, 
     fullName,
     email,
     mobile,
-    password.length >= 6 ? hashPassword(password) : '',
+    password.length >= 4 ? hashPassword(password) : '',
     role,
     req.body?.organizationId || null,
     String(req.body?.specialty || ''),
@@ -596,11 +638,11 @@ app.put('/api/users/:id', requireRole('admin'), (req, res) => {
     return;
   }
   const newPassword = String(req.body?.password || '');
-  if (newPassword.length > 0 && newPassword.length < 6) {
-    res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.' });
+  if (newPassword.length > 0 && newPassword.length < 4) {
+    res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد.' });
     return;
   }
-  const passHash = newPassword.length >= 6 ? hashPassword(newPassword) : String(existing.password_hash || '');
+  const passHash = newPassword.length >= 4 ? hashPassword(newPassword) : String(existing.password_hash || '');
   const role = ['admin', 'technician', 'customer'].includes(String(req.body?.role))
     ? String(req.body.role)
     : String(existing.role);
@@ -641,13 +683,14 @@ app.put('/api/users/:id', requireRole('admin'), (req, res) => {
   res.json({ user: mapUser(row) });
 });
 
-app.post('/api/users/:id/reset-password', requireRole('admin'), async (req, res) => {
+app.post('/api/users/:id/reset-password', requireRole('admin'), async (req: AuthedRequest, res) => {
   const userId = String(req.params.id);
   const newPassword = String(req.body?.newPassword || '');
   const sendSms = Boolean(req.body?.sendSms);
+  const forceChange = req.body?.requirePasswordChange === false ? 0 : (req.user?.id === userId ? 0 : 1);
 
-  if (newPassword.length < 6) {
-    res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.' });
+  if (newPassword.length < 4) {
+    res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد.' });
     return;
   }
 
@@ -659,22 +702,29 @@ app.post('/api/users/:id/reset-password', requireRole('admin'), async (req, res)
     return;
   }
 
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), userId);
+  db.prepare('UPDATE users SET password_hash = ?, must_change_password = ? WHERE id = ?').run(
+    hashPassword(newPassword),
+    forceChange,
+    userId
+  );
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
 
   let smsSent = false;
   let smsDetail = '';
   if (sendSms && userRow.mobile) {
+    const cfg = getRawNotificationConfig();
     const smsRes = await sendMelipayamakSms({
       to: userRow.mobile,
       text: `${userRow.full_name} گرامی، رمز عبور موقت شما در سامانه پشتیبانی دهکده مجازی وب: ${newPassword}`,
+      bodyId: cfg.melipayamakBodyIdOtp || undefined,
+      patternArgs: cfg.melipayamakBodyIdOtp ? [userRow.full_name, newPassword] : undefined,
       eventType: 'admin_password_reset',
     });
     smsSent = smsRes.ok && smsRes.status === 'sent';
     smsDetail = smsRes.detail;
   }
 
-  res.json({ ok: true, smsSent, smsDetail });
+  res.json({ ok: true, smsSent, smsDetail, mustChangePassword: forceChange === 1 });
 });
 
 app.delete('/api/users/:id', requireRole('admin'), (req: AuthedRequest, res) => {

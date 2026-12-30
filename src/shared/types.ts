@@ -61,6 +61,7 @@ export interface User {
   avatarUrl: string;
   active: boolean;
   hasPassword?: boolean;
+  mustChangePassword?: boolean;
   externalWpId?: string | null;
   createdAt: string;
 }

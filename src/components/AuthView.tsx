@@ -452,13 +452,13 @@ export const AuthView: React.FC<Props> = ({ bootstrap, onAuthenticated, onSetupC
 
                       <div>
                         <label htmlFor="reset-new-pass" className="mb-1.5 block text-xs font-medium text-slate-700">
-                          رمز عبور جدید (حداقل ۶ کاراکتر)
+                          رمز عبور جدید (حداقل ۴ کاراکتر)
                         </label>
                         <input
                           id="reset-new-pass"
                           type="password"
                           required
-                          minLength={6}
+                          minLength={4}
                           value={resetNewPassword}
                           onChange={(e) => setResetNewPassword(e.target.value)}
                           placeholder="رمز عبور جدید را وارد کنید"

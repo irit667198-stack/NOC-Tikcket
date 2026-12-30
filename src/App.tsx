@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AuthView } from './components/AuthView';
+import { ForcePasswordChangeView } from './components/ForcePasswordChangeView';
 import { Layout, type AppView } from './components/Layout';
 import { TicketsView } from './components/TicketsView';
 import { CreateTicketModal } from './components/CreateTicketModal';
@@ -129,7 +130,7 @@ export default function App() {
   }, [user]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || user.mustChangePassword) return;
     void loadOrganizations();
     void loadKbDocs();
     if (user.role !== 'customer') {
@@ -140,13 +141,14 @@ export default function App() {
   }, [user, loadOrganizations, loadKbDocs, loadUsers, loadTasks, loadChatSessions]);
 
   useEffect(() => {
+    if (!user || user.mustChangePassword) return;
     void loadTickets();
-  }, [loadTickets]);
+  }, [user, loadTickets]);
 
   // Real-time SSE Connection
   useEffect(() => {
     const token = getAuthToken();
-    if (!user || !token) return;
+    if (!user || user.mustChangePassword || !token) return;
     const es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
 
     es.addEventListener('ticket:created', (ev) => {
@@ -260,6 +262,23 @@ export default function App() {
           }}
         />
         <LiveChatWidget user={null} chatConfig={bootstrap.liveChatPublic} />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  if (user.mustChangePassword) {
+    return (
+      <>
+        <ForcePasswordChangeView
+          user={user}
+          branding={bootstrap.branding}
+          onChanged={(updated) => {
+            setUser(updated);
+            setAlertBanner({ text: 'رمز عبور جدید شما با موفقیت ثبت شد.', tone: 'info' });
+          }}
+          onLogout={() => void handleLogout()}
+        />
         <OfflineIndicator />
       </>
     );

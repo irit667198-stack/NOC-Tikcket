@@ -366,8 +366,8 @@ export const AdminSettingsView: React.FC<Props> = ({
     e.preventDefault();
     if (!pwdResetUser) return;
     setPwdResetError('');
-    if (pwdResetValue.length < 6) {
-      setPwdResetError('رمز عبور جدید باید حداقل ۶ کاراکتر باشد.');
+    if (pwdResetValue.length < 4) {
+      setPwdResetError('رمز عبور جدید باید حداقل ۴ کاراکتر باشد.');
       return;
     }
     setPwdResetSubmitting(true);
@@ -417,8 +417,8 @@ export const AdminSettingsView: React.FC<Props> = ({
         active: userActive,
       };
       if (userPassword.trim().length > 0) {
-        if (userPassword.trim().length < 6) {
-          setError('رمز عبور باید حداقل ۶ کاراکتر باشد.');
+        if (userPassword.trim().length < 4) {
+          setError('رمز عبور باید حداقل ۴ کاراکتر باشد.');
           return;
         }
         payload.password = userPassword.trim();
@@ -758,7 +758,7 @@ export const AdminSettingsView: React.FC<Props> = ({
                 type="password"
                 value={userPassword}
                 onChange={(e) => setUserPassword(e.target.value)}
-                placeholder={userEditingId ? 'رمز عبور جدید (خالی بگذارید تا تغییر نکند)' : 'رمز عبور ورود (حداقل ۶ کاراکتر)'}
+                placeholder={userEditingId ? 'رمز عبور جدید (خالی بگذارید تا تغییر نکند)' : 'رمز عبور ورود (حداقل ۴ کاراکتر)'}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
               />
               {userRole === 'customer' ? (
@@ -1655,14 +1655,14 @@ export const AdminSettingsView: React.FC<Props> = ({
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">
-                رمز عبور موقت جدید (حداقل ۶ کاراکتر)
+                رمز عبور موقت جدید (حداقل ۴ کاراکتر)
               </label>
               <div className="flex items-center gap-2">
                 <input
                   dir="ltr"
                   type="text"
                   required
-                  minLength={6}
+                  minLength={4}
                   value={pwdResetValue}
                   onChange={(e) => { setPwdResetValue(e.target.value); setPwdResetCopied(false); }}
                   className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-[#0F4C81] focus:outline-none"
@@ -1694,17 +1694,17 @@ export const AdminSettingsView: React.FC<Props> = ({
                 className="mt-0.5"
               />
               <span>
-                ارسال رمز موقت با پیامک (ملی‌پیامک)
+                ارسال رمز موقت با پیامک (با کد الگوی OTP ملی‌پیامک)
                 <span className="mt-0.5 block text-[11px] text-slate-500">
                   {pwdResetUser.mobile
-                    ? 'اختیاری است؛ اگر پیامک هنوز تنظیم نشده، این تیک را نزنید و رمز را کپی کنید.'
+                    ? 'اگر کد الگوی OTP ثبت شده باشد با همان الگو، وگرنه به‌صورت پیامک ساده ارسال می‌شود.'
                     : 'برای این کاربر شماره موبایل ثبت نشده است.'}
                 </span>
               </span>
             </label>
 
             <p className="text-[11px] leading-5 text-slate-500">
-              این روش بدون نیاز به ایمیل و پیامک کار می‌کند. پس از ذخیره، نشست‌های قبلی این کاربر بسته می‌شود تا با رمز جدید وارد شود.
+              این روش بدون نیاز به ایمیل و پیامک کار می‌کند. پس از ذخیره، نشست‌های قبلی کاربر بسته می‌شود و به محض ورود با رمز موقت، صفحه تغییر رمز عبور برای او نمایش داده خواهد شد.
             </p>
 
             <div className="flex items-center justify-end gap-2 pt-1">
